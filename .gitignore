@@ -1,0 +1,69 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+*.dll
+lib/*
+
+# Whitelist: Allow tracking only the 3 verified BSD-3-Clause Opus DLLs in lib/
+!lib/libogg.dll
+!lib/opus.dll
+!lib/opusenc.dll
+
+# PyInstaller / Build outputs
+build/
+dist/
+*.manifest
+*.spec.bak
+
+# Local application data and user settings
+records/
+Temp/
+logs/
+config.json
+dictionary.json
+MedicalSOAPAssistant_Temp/
+
+# Audio and media files (Never commit patient recordings or test audio)
+*.wav
+*.ogg
+*.opus
+*.mp3
+*.m4a
+*.flac
+
+# Distribution archives
+*.zip
+*.tar.gz
+!licenses/source/*.tar.gz
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv/
+.venv*/
+.venv_build/
+
+# Connection profiles and sensitive local data (includes .tmp, .bak, .corrupt_*.bak, .unverifiable_*.bak)
+profiles.dat*
+
+# Scratch experimental and test media directories
+scratch/bench/
+scratch/eval/
+scratch/opus_test/
+scratch/records/
+scratch/verify_gui_live_send.py
+
+# IDE / Editor artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS generated files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

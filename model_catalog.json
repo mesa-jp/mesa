@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-12",
+  "verified_models_note": "2026/12/12 疎通確認したモデル\nAI Studio: 3.6 / 3.8 / 4-hydro\nVertex AI(東京): 3.5 / 3.8",
+  "providers": {
+    "google_ai_studio": [
+      "gemini-3.6-flash",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen"
+    ],
+    "vertex_ai": [
+      "gemini-3.5-flash",
+      "gemini-3.8-flash"
+    ]
+  },
+  "models": {
+    "gemini-3.5-flash": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "gemini-3.5-flash-lite": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "gemini-2.5-flash": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "gemini-2.5-pro": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "gemini-3.6-flash": {
+      "send_temperature": false
+    },
+    "gemini-3.8-flash": {
+      "send_temperature": false
+    },
+    "gemini-4-hydrogen": {
+      "send_temperature": false
+    }
+  }
+}

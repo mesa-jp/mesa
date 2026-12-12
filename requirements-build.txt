@@ -1,0 +1,10 @@
+# MeSA (Medical SOAP Assistant) 2.0 - Build Dependencies
+# Target Environment: Python 3.14.8 (Windows x86-64)
+# Used exclusively by build.bat and .venv_build to generate MeSA.exe distribution package
+
+# Include all runtime dependencies
+-r requirements.txt
+
+# Standalone Windows Executable Builder (Pinned for Python 3.14.8 compatibility)
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.8

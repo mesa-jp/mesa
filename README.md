@@ -1,0 +1,133 @@
+# MeSA (Medical SOAP Assistant)
+
+- **対象バージョン**: MeSA `v2.1.0-beta.1`（Open Beta 版 / Windows 64-bit デスクトップアプリケーション）
+- **ライセンス**: MIT License（[`LICENSE.txt`](LICENSE.txt)）
+- **最終更新日**: 2026年12月12日
+
+> [!IMPORTANT]
+> **ご利用前に必ずご確認ください**
+> 1. **診療記録下書きの事務補助ツールです**：本ソフトウェアは、診察会話等の音声をもとに Google の生成 AI を用いて SOAP 形式の下書きを作成する補助ツールです。診断・治療方針・処方の決定や医学的判断の代替には使用できません。また、薬機法上のプログラム医療機器（SaMD）としての承認・公的な非該当判断は取得していません。
+> 2. **「テスト環境」と「本番環境」を厳格に使い分けてください**：**テスト環境**は 100% 架空の会話・合成音声等専用であり、実患者情報や個人情報の入力は禁止です。**本番環境（Vertex AI 国内リージョン限定）** のみ、利用規約および所属機関の規定遵守のもと実診療の下書き補助として利用できます。
+> 3. **通常送信後は元音声が自動削除されます**：通常送信（「選択した音声を送信」）では、画面への下書き表示後に元録音 WAV の自動削除を試行します（アプリから聞き直せません）。**必ず医師ご自身の診察時の認識・記憶・手元メモ等と照合して内容を確認・修正してください**（検証用に音声を残したい場合はテスト環境の「`⚡ 音声を残して送信 (SOAP検証用)`」を使用します）。
+> 4. **起動時同意**：初回起動時および規約改定時には、[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)（第15版）への同意が必要です。
+
+---
+
+## 1. MeSA の特徴と基本的な流れ
+
+MeSA は開発者管理の中継サーバー・クラウドストレージ・患者データベースを持たず、利用者の Windows PC から利用者自身の Google 認証設定を通じて Google AI へ直接通信するローカルクライアントです。リアルタイムストリーミングは行わず、**「ローカルで録音 → 送信操作時に圧縮して直接送信」** の方式を採用しています。
+
+```mermaid
+flowchart LR
+    Rec["1. ローカル録音\n(PC内にWAV保存 / 通信なし)"] --> Select["2. 音声確認・送信\n(一覧から選択 / Opus圧縮)"]
+    Select --> Send["3. Google AI 送信\n(HTTPS TLS 443 直接送信)"]
+    Send --> Review["4. 医師による確認・修正\n(記憶・メモと照合 / 手動転記)"]
+```
+
+### 主な機能
+- **ローカル音声録音（16kHz モノラル 16-bit PCM）**：入力音量レベルの確認、音声再生、改ざん・すり替え検知用の `MESA v2` HMAC 出自署名。録音中に外部通信は発生しません。
+- **Ogg Opus 一時圧縮と直接インライン送信**：送信時に端末内で `audio/ogg` に圧縮し、Google API（`generateContent`）へ直接インライン送信します（Google Files API / GCS バケットは不使用）。
+- **SOAP 下書き表示と手動コピー**：生成結果は画面（メモリ）上のみに表示され、自動保存や電子カルテとの自動連携は行いません。医師が確認・修正したうえで手動でコピー＆ペーストして利用します。
+- **システム指示（`Candidate_06`）とユーザーカスタマイズ**：音声にない情報の推測補完や患者要望と医師判断の混同を抑え、聞き取れたが一部不明瞭な箇所に `（不明瞭部分あり要確認）` を付記する固定のシステム指示を組み込んだうえで、出力形式指示（`soap_instructions.txt`）および専門用語辞書（`dictionary.json`）を調整できます（※完全な誤り防止や決定性は保証されません）。
+
+### Google API への通信が発生する操作
+MeSA から外部 AI へ通信を行うのは、次の **2 操作のみ** です（録音・試聴・辞書編集等では外部通信を行いません）。
+
+| 操作 | 主な送信内容 | 目的 |
+|---|---|---|
+| **「AI接続設定」内の「接続テスト」** | 最小限の疎通確認文字列 | API キー／ADC 認証およびリージョン・モデルの疎通確認 |
+| **メイン画面の送信ボタン操作** | 選択音声（Ogg Opus）＋指示文＋有効時辞書用語＋生成設定 | SOAP 下書きの生成 |
+
+---
+
+## 2. 動作モードの区分（テスト環境／本番環境）
+
+| 区分 | 利用可能な接続先・認証方式 | リージョン制約 | 入力できる音声・データ | 主な用途 |
+|---|---|---|---|---|
+| **テスト環境** | Google AI Studio（API キー）<br>または Vertex AI（ADC 認証） | AI Studio：指定不可（処理国非固定）<br>Vertex AI：`global` 等も選択可 | **100% 架空の会話・模擬音声・合成音声のみ**<br>（※実患者情報・要配慮個人情報・無承諾の第三者肉声は禁止） | 導入テスト、プロンプトや辞書設定の検証（音声保持・外部音声ファイル送信機能あり） |
+| **本番環境** | Vertex AI（ADC 認証）のみ | **国内リージョン（東京 `asia-northeast1` ／ 大阪 `asia-northeast2`）にアプリ側で限定** | 医師の業務としての診察関連音声・口述メモ<br>（※利用規約第4条〜第6条および所属機関規定の遵守が前提） | 実診療の記録下書き補助（※大阪はモデル未提供の場合あり） |
+
+> [!NOTE]
+> **Google AI Studio / Vertex AI 側の規約・保持条件について**
+> - AI Studio **無料枠（`Unpaid Services`）** は Google 側の製品改善（学習）および人手レビューの対象となり、個人情報等の送信が規約で禁止されています。
+> - AI Studio 有料枠や Vertex AI でも、不正利用監視ログ、AI Studio 新規プロジェクトの Logs 既定保存（`2026-10-26` 以降）、暗黙キャッシュ等により **完全なゼロ保持にはならない場合** があります。また臨床利用制限条項に関する Google からの個別承認は取得していません。詳細は [`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md) 第5節をご確認ください。
+
+---
+
+## 3. モデル制御・認証保護・ローカルデータ管理
+
+### モデル選択と実処理モデルの確認
+- **モデル指定**：AI 接続設定の「モデル」欄は候補からの選択と手書き入力の両方に対応しています（新規作成時の初期設定識別子は `gemini-3.8-flash` ですが、左ペインの疎通確認メモを参考に、接続先と時期に応じて有効なモデルを指定できます）。
+- **`temperature` の世代別制御**：同梱の [`model_catalog.json`](model_catalog.json) に基づき、3.5 世代以前の掲載モデルでは `temperature=0.0` を送信し、3.6 世代以降・未掲載モデル・カタログ破損時の承諾後送信では `temperature` を指定せず送信します。
+- **別モデルへの自動転送時の通知**：Google 側で指定モデルと異なるモデル（`response.model_version`）で処理された場合、設定値を勝手に上書きせず、ダイアログおよび上部ステータス表示（紫色「`別モデル動作中`」）で通知します（取得できない場合は「実処理モデル未確認」として扱います）。
+
+### 認証保護とローカル保存の 4 領域
+- **1. `%LOCALAPPDATA%\MedicalSOAPAssistant\`（平文領域）**：`records/*.wav`（録音音声・通常送信後自動削除試行）、`Temp/`（一時 Opus 圧縮等）、`config/`（`soap_instructions.txt`, `dictionary.json`, `app_settings.json`〔同意版数・日時等の `terms_consent` 保存・PII 非保存〕）、`logs/app.log`（動作・監査ログ、1MB × 3世代）。
+- **2. Windows DPAPI 保護**：`config/profiles.dat`（接続設定。API キー生値は非保持、同一 Windows ログオンユーザーのみ復号可）。
+- **3. Windows 資格情報マネージャー**：Google AI Studio の API キーおよび HMAC 鍵を OS 資格情報ストア（`MedicalSOAPAssistant`）に保管。
+- **4. Google Cloud ADC（MeSA 管理外）**：Vertex AI 利用時は `gcloud auth application-default login` による **`authorized_user` 形式のみ** を受け付け、サービスアカウント秘密鍵 JSON は拒否します。セッション期限切れや解除を検知した場合は再認証案内を表示し、安全のため接続確認状態をリセットします。
+
+---
+
+## 4. 同梱ドキュメント一覧
+
+| 文書 | 内容・役割 |
+|---|---|
+| **`README.md`**（本書） | MeSA Open Beta の全体概要・機能・環境区分・導入入口 |
+| **[`SETUP_GUIDE.txt`](SETUP_GUIDE.txt)** | 初回起動時の同意確認、AI Studio（API キー）および Vertex AI（ADC）の接続設定手順 |
+| **[`docs/USER_MANUAL.md`](docs/USER_MANUAL.md)** | 画面の見方、録音・送信・SOAP 修正・コピー、プロンプト・辞書設定の操作マニュアル |
+| **[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)** | **第15版（Open Beta 正本）**：利用条件、禁止事項、医師確認責任、SaMD 留保、免責事項 |
+| **[`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md)** | **第18版（Open Beta 正本）**：データ保護仕様、送信境界、Google 側保持条件、削除限界、緊急対応 |
+| **[`LICENSE.txt`](LICENSE.txt)** | MeSA 本体の MIT License 原文（`Copyright (c) 2026 MZCMYK`） |
+| **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** | 同梱 OSS ライブラリ・ネイティブ DLL の著作権およびライセンス表示（`licenses/` フォルダ含む） |
+| **[`CHANGELOG.md`](CHANGELOG.md)** | バージョンごとの変更履歴 |
+
+> ※ 導入・API キー／Vertex AI（ADC）設定・更新履歴の図解ガイドは製品サイト（[https://mesa-jp.github.io/](https://mesa-jp.github.io/)）もあわせてご参照ください。
+
+---
+
+## 5. 動作環境と起動手順
+
+### 動作環境
+- **OS**：**Windows 11 (64-bit)** 推奨（最新のセキュリティ更新適用環境）
+  - ※Windows 10 は Microsoft の公式サポートが 2025年10月14日に終了しており、MeSA での実機検証・動作保証はありません。
+- **ハードウェア**：x86_64 CPU、メモリ 8GB 以上推奨、空き容量 1GB 以上（録音時間に応じて確保）、マイク入力デバイス。
+- **ディスプレイ**：1280×720 以上（表示倍率 150% まで実機確認済み。175% 以上では一部ボタンが画面外に収まらない場合があります）。
+- **ネットワーク**：Google API エンドポイントへの HTTPS（ポート 443）接続。
+
+### クイックスタート
+1. **ZIP の展開**：配布パッケージを日本語やスペースを含まない任意のフォルダ（例：`C:\MeSA\`）に展開します。
+2. **起動**：展開先フォルダ直下の **`MeSA.exe`** を実行します（`_internal/` 等の同一フォルダ構成を維持してください）。メイン画面左下の「利用規約・免責事項」リンクからいつでも規約を再確認できます。
+   - ※コード署名を行っていないため、Windows SmartScreen やセキュリティソフトの警告が出る場合があります。**Defender や SmartScreen を無効化せず**、配布元の SHA-256 確認および組織のセキュリティ方針に従って利用可否をご判断ください。
+3. **初回利用規約同意**：初回起動時に表示される利用規約・重要ポイントを確認し、同意のうえ起動します。
+4. **接続・マイク設定**：[`SETUP_GUIDE.txt`](SETUP_GUIDE.txt) に従って AI 接続プロファイル（テスト環境または本番環境）とマイクを設定し、まずテスト環境の架空音声で動作を確認してください。
+
+---
+
+## 6. お問い合わせ・不具合連絡時のご注意
+
+不具合報告やフィードバックをご連絡いただく際は、配布ページ・公式案内（[https://mesa-jp.github.io/](https://mesa-jp.github.io/) 等）記載の窓口・Issue ガイドをご確認ください。
+
+> [!CAUTION]
+> **非 PHI 原則（個人情報・機密情報の送信絶対禁止）**
+> お問い合わせ、不具合報告、Issue 登録などの際には、**実患者の個人情報、録音音声ファイル、生成された SOAP 本文、API キー、GCP 認証情報、内容が確認できるスクリーンショット、目視確認前の生ログ（`logs/app.log`）を絶対に添付・記載しないでください。**
+
+---
+
+## 7. ソースからの実行・テスト・ビルド（開発者向け）
+
+- **推奨環境**：Windows 11 (64-bit) ＋ **Python 3.14.8 (64-bit)**
+- **仮想環境と依存関係の導入**：
+  ```powershell
+  py -3.14-64 -m venv .venv_build
+  .\.venv_build\Scripts\python.exe -m pip install -r requirements-build.txt
+  ```
+- **単体テストの実行**：
+  ```powershell
+  .\.venv_build\Scripts\python.exe -m unittest discover -s tests
+  ```
+- **配布用フォルダ（`dist\MeSA\`）のビルド**：
+  ```powershell
+  .\build.bat
+  ```
+  ※ 実行時に必要な音声エンコード用ネイティブ DLL（`lib/libogg.dll`, `lib/opus.dll`, `lib/opusenc.dll`）はリポジトリ内に同梱されています（ライセンス詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照）。

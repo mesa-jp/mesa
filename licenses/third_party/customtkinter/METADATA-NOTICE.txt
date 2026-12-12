@@ -1,0 +1,8 @@
+CustomTkinter 6.0.0 Packaging and License Note:
+--------------------------------------------------
+Upstream Author: Tom Schimansky
+Homepage: https://customtkinter.tomschimansky.com
+Wheel METADATA specifies: 'License: Creative Commons Zero v1.0 Universal'
+Wheel Classifier specifies: 'Classifier: License :: OSI Approved :: MIT License'
+Wheel bundled license file (licenses/LICENSE): MIT License (Copyright (c) 2023 Tom Schimansky)
+Both the MIT License (LICENSE-MIT.txt) and CC0-1.0 references are preserved.

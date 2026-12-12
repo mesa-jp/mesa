@@ -1,0 +1,26 @@
+# MeSA (Medical SOAP Assistant) 2.0 - Runtime Dependencies
+# Target Environment: Python 3.14.8 (Windows x86-64)
+# Architecture: Permissive & LGPL-Free (CustomTkinter + libopusenc ctypes)
+
+# GUI Framework (Replaces legacy PySide6)
+customtkinter==6.0.0
+darkdetect==0.8.0
+
+# TLS & Security (Windows Native Certificate Store Integration)
+truststore==0.10.5
+
+# Windows Credential Locker / Keyring Vault Storage
+keyring==25.7.0
+
+# Audio I/O & DSP (Microphone Capture & Real-Time VU Meter)
+sounddevice==0.5.6
+numpy==2.5.4
+
+# Google AI & Structured Schema Validation
+google-genai==2.31.0
+pydantic==2.14.1
+
+# Note on Audio Encoding:
+# Audio compression to Ogg Opus is performed directly via MeSA's opus_encoder.py
+# using the bundled BSD-3-Clause native DLLs (libogg.dll, opus.dll, opusenc.dll).
+# No Python soundfile, libsndfile, or pyogg packages are required.
