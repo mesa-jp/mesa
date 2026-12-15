@@ -42,8 +42,8 @@ DEFAULT_PRODUCTION_MODEL = "gemini-3.8-flash"
 # ==============================================================================
 # 利用規約バージョン定義（OB-DOC-01 / OB-UI-02）
 # ==============================================================================
-CURRENT_TERMS_VERSION = "open-beta-v15"
-CURRENT_TERMS_DISPLAY_NAME = "第15版（Open Beta）"
+CURRENT_TERMS_VERSION = "open-beta-v16"
+CURRENT_TERMS_DISPLAY_NAME = "第16版（Open Beta）"
 
 
 def get_default_model_for_env(environment: str) -> str:

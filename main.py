@@ -140,6 +140,63 @@ INITIAL_CREDO_TEXT = (
     "but never replace the physician's judgment."
 )
 
+SILENCE_VOL_THRESHOLD = 0.003
+SILENCE_WARNING_SECONDS = 5.0
+CLIPPING_VOL_THRESHOLD = 0.95
+
+UNCLEAR_PAREN_PATTERN = re.compile(
+    r"[（(][^）()\n]*(?:不明瞭|要確認|聞き取り困難)[^）()\n]*[）)]"
+)
+UNCLEAR_KEYWORD_PATTERN = re.compile(r"(?:不明瞭|要確認|聞き取り困難)")
+
+
+def find_unclear_highlight_spans(text: str) -> dict:
+    """SOAP テキストから要確認箇所のハイライト対象スパン（2段階）を検出する。
+
+    1. カッコ内に 不明瞭 / 要確認 / 聞き取り困難 を含む塊（強ハイライト）
+    2. 上記と重ならない単独の 不明瞭 / 要確認 / 聞き取り困難（弱ハイライト）
+    ※『詳細不明』は診療記録の標準記載として頻出するため対象外とする。
+    """
+    if not text:
+        return {"paren": [], "fallback": [], "total_count": 0}
+
+    paren_spans: list[tuple[int, int]] = [
+        (m.start(), m.end()) for m in UNCLEAR_PAREN_PATTERN.finditer(text)
+    ]
+    fallback_spans: list[tuple[int, int]] = []
+    for m in UNCLEAR_KEYWORD_PATTERN.finditer(text):
+        ms, me = m.start(), m.end()
+        if not any(ps <= ms and me <= pe for ps, pe in paren_spans):
+            fallback_spans.append((ms, me))
+
+    return {
+        "paren": paren_spans,
+        "fallback": fallback_spans,
+        "total_count": len(paren_spans) + len(fallback_spans),
+    }
+
+
+def offsets_to_tk_ranges(
+    text: str, spans: list[tuple[int, int]]
+) -> list[tuple[str, str]]:
+    """Python 文字列の文字オフセット組を Tk Text の 'line.col' インデックス組へ変換する。"""
+    if not text or not spans:
+        return []
+
+    from bisect import bisect_right
+
+    line_starts = [0]
+    for idx, ch in enumerate(text):
+        if ch == "\n":
+            line_starts.append(idx + 1)
+
+    def _to_idx(pos: int) -> str:
+        line_idx = bisect_right(line_starts, pos)
+        col = pos - line_starts[line_idx - 1]
+        return f"{line_idx}.{col}"
+
+    return [(_to_idx(start), _to_idx(end)) for start, end in spans]
+
 
 from enum import Enum
 
@@ -452,6 +509,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self.timer_seconds = 0
         self.timer_after_id = None
         self.vu_after_id = None
+        self._silence_started_at: Optional[float] = None
+        self._highlight_after_id = None
         self.transmission_queue = queue.Queue()
         self.tx_after_id = None
         self.has_unsaved_soap = False
@@ -1683,7 +1742,9 @@ class MeSAPrototypeApp(ctk.CTk):
         self.lbl_volume_warning = ctk.CTkLabel(
             left,
             text="",
-            height=26,
+            height=36,
+            wraplength=226,
+            justify="center",
             font=app_font(size=12, weight="bold"),
             text_color="#d32f2f",
         )
@@ -1995,13 +2056,26 @@ class MeSAPrototypeApp(ctk.CTk):
         right.grid_rowconfigure(1, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
+        right_hdr = ctk.CTkFrame(right, fg_color="transparent")
+        right_hdr.grid(row=0, column=0, padx=2, pady=(0, 6), sticky="ew")
+        right_hdr.grid_columnconfigure(0, weight=1)
+
         ctk.CTkLabel(
-            right,
+            right_hdr,
             text="【SOAP プレビュー・編集】",
             font=app_font(size=13, weight="bold"),
             text_color="#212121",
             anchor="w",
-        ).grid(row=0, column=0, padx=2, pady=(0, 6), sticky="w")
+        ).grid(row=0, column=0, sticky="w")
+
+        self.lbl_unclear_badge = ctk.CTkLabel(
+            right_hdr,
+            text="",
+            font=app_font(size=12, weight="bold"),
+            text_color="#b71c1c",
+            anchor="e",
+        )
+        self.lbl_unclear_badge.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
         self.text_result = ctk.CTkTextbox(
             right,
@@ -2015,6 +2089,7 @@ class MeSAPrototypeApp(ctk.CTk):
         )
         self.text_result.grid(row=1, column=0, sticky="nsew", padx=0, pady=(0, 6))
         setup_ime_font(self.text_result)
+        self.text_result._textbox.bind("<KeyRelease>", self._on_soap_text_key_release, add="+")
 
         # 免責事項表示エリア (アイコンと2行テキストを分離して縦横アライメントを確保)
         self.disclaimer_frame = ctk.CTkFrame(right, fg_color="transparent")
@@ -2267,6 +2342,11 @@ class MeSAPrototypeApp(ctk.CTk):
         if not self.text_result.get("1.0", "end-1c").strip():
             self.text_result.insert("1.0", INITIAL_CREDO_TEXT)
             try:
+                self.text_result._textbox.tag_remove("unclear_paren", "1.0", "end")
+                self.text_result._textbox.tag_remove("unclear_keyword", "1.0", "end")
+                if hasattr(self, "lbl_unclear_badge"):
+                    self.lbl_unclear_badge.configure(text="")
+
                 # 全体: Yu Gothic UI 13pt, スレートグレー (#546e7a), 中央揃え
                 self.text_result._textbox.tag_configure(
                     "initial_credo",
@@ -2289,6 +2369,66 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 pass
             self.has_unsaved_soap = False
+
+    def _on_soap_text_key_release(self, _event=None):
+        """医師による SOAP テキスト編集後にデバウンス付きで要確認ハイライトを再適用する"""
+        if getattr(self, "_is_closing", False):
+            return
+        if self._highlight_after_id:
+            try:
+                self.after_cancel(self._highlight_after_id)
+            except Exception:
+                pass
+            self._highlight_after_id = None
+        self._highlight_after_id = self.after(200, self._run_debounced_soap_highlights)
+
+    def _run_debounced_soap_highlights(self):
+        self._highlight_after_id = None
+        if not getattr(self, "_is_closing", False):
+            self._apply_soap_highlights()
+
+    def _apply_soap_highlights(self) -> int:
+        """SOAP テキスト内の要確認箇所を2段階ハイライトし、件数バッジを更新する"""
+        if not hasattr(self, "text_result"):
+            return 0
+        try:
+            tb = self.text_result._textbox
+            tb.tag_configure(
+                "unclear_paren",
+                background="#ffe082",
+                foreground="#b71c1c",
+            )
+            tb.tag_configure(
+                "unclear_keyword",
+                background="#fff3cd",
+                foreground="#bf360c",
+            )
+            tb.tag_remove("unclear_paren", "1.0", "end")
+            tb.tag_remove("unclear_keyword", "1.0", "end")
+
+            content = self.text_result.get("1.0", "end-1c")
+            if not content.strip() or content.strip() == INITIAL_CREDO_TEXT.strip():
+                if hasattr(self, "lbl_unclear_badge"):
+                    self.lbl_unclear_badge.configure(text="")
+                return 0
+
+            tb.tag_remove("initial_credo", "1.0", "end")
+            tb.tag_remove("credo_acrostic", "1.0", "end")
+
+            detected = find_unclear_highlight_spans(content)
+            for s_idx, e_idx in offsets_to_tk_ranges(content, detected["paren"]):
+                tb.tag_add("unclear_paren", s_idx, e_idx)
+            for s_idx, e_idx in offsets_to_tk_ranges(content, detected["fallback"]):
+                tb.tag_add("unclear_keyword", s_idx, e_idx)
+
+            total = detected["total_count"]
+            if hasattr(self, "lbl_unclear_badge"):
+                self.lbl_unclear_badge.configure(
+                    text=f"⚠️ 要確認箇所: {total} 件" if total > 0 else ""
+                )
+            return total
+        except Exception:
+            return 0
 
     def _populate_mock_data(self, start_idx: int = 0):
         """旧版テスト互換用モックエントリ投入 ([ENV][MM:SS] タグ付き)"""
@@ -2977,6 +3117,7 @@ class MeSAPrototypeApp(ctk.CTk):
             btn.configure(state="disabled")
 
         self.timer_seconds = 0
+        self._silence_started_at = None
         self._update_timer()
         self._poll_vu_queue()
         self.set_status("● 録音中... (マイク入力受付中・SafeWaveWriter書き込み中)", level="normal")
@@ -3023,6 +3164,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.vu_after_id = None
 
         self.volume_bar.set(0.0)
+        self._silence_started_at = None
         self.lbl_volume_warning.configure(text="")
 
         if result:
@@ -3072,6 +3214,32 @@ class MeSAPrototypeApp(ctk.CTk):
         self.lbl_timer.configure(text=f"{m:02d}:{s:02d}")
         self.timer_after_id = self.after(1000, self._update_timer)
 
+    def _update_volume_warning(self, latest_vol: float, now: Optional[float] = None) -> None:
+        """音量レベルに応じたクリッピング警告・連続無音警告を更新する。"""
+        current_time = time.monotonic() if now is None else now
+        if latest_vol > CLIPPING_VOL_THRESHOLD:
+            self._silence_started_at = None
+            self.lbl_volume_warning.configure(
+                text="⚠️ 音量が大きすぎます（クリッピング警告）",
+                text_color="#d32f2f",
+            )
+            return
+
+        if latest_vol < SILENCE_VOL_THRESHOLD:
+            if self._silence_started_at is None:
+                self._silence_started_at = current_time
+            if (current_time - self._silence_started_at) >= SILENCE_WARNING_SECONDS:
+                self.lbl_volume_warning.configure(
+                    text="⚠️ 音声が入力されていません\n（ミュート・マイク選択を確認）",
+                    text_color="#bf360c",
+                )
+            else:
+                self.lbl_volume_warning.configure(text="")
+            return
+
+        self._silence_started_at = None
+        self.lbl_volume_warning.configure(text="")
+
     def _poll_vu_queue(self):
         if not self.is_recording or self._is_closing:
             return
@@ -3090,10 +3258,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         if latest_vol is not None:
             self.volume_bar.set(latest_vol)
-            if latest_vol > 0.95:
-                self.lbl_volume_warning.configure(text="⚠️ 音量が大きすぎます（クリッピング警告）")
-            else:
-                self.lbl_volume_warning.configure(text="")
+            self._update_volume_warning(latest_vol)
 
         self.vu_after_id = self.after(30, self._poll_vu_queue)
 
@@ -3118,6 +3283,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.lbl_timer.configure(text="00:00")
         self.volume_bar.set(0.0)
+        self._silence_started_at = None
         self.lbl_volume_warning.configure(text="")
 
         result = None
@@ -3225,6 +3391,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top.destroy()
             self.has_unsaved_soap = False
             self.text_result.delete("1.0", "end")
+            self._apply_soap_highlights()
             if on_continue_callback:
                 on_continue_callback()
             else:
@@ -4798,6 +4965,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 )
                 return
 
+            self._apply_soap_highlights()
             target_fname = os.path.basename(path) if path else "unknown"
             is_mock = result.get("is_mock", False)
             mode_tag = "[オフライン]" if is_mock else "[実API]"
@@ -5127,6 +5295,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.lbl_timer.configure(text="00:00")
         if hasattr(self, "volume_bar"):
             self.volume_bar.set(0.0)
+        self._silence_started_at = None
         if hasattr(self, "lbl_volume_warning"):
             self.lbl_volume_warning.configure(text="")
 
@@ -5266,6 +5435,12 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 pass
             self.tx_after_id = None
+        if hasattr(self, "_highlight_after_id") and self._highlight_after_id:
+            try:
+                self.after_cancel(self._highlight_after_id)
+            except Exception:
+                pass
+            self._highlight_after_id = None
 
         if self.timer_after_id:
             try:
