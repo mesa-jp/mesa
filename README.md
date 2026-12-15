@@ -1,15 +1,15 @@
 # MeSA (Medical SOAP Assistant)
 
-- **対象バージョン**: MeSA `v2.1.0-beta.1`（Open Beta 版 / Windows 64-bit デスクトップアプリケーション）
+- **対象バージョン**: MeSA `v2.1.1-beta.1`（Open Beta 版 / Windows 64-bit デスクトップアプリケーション）
 - **ライセンス**: MIT License（[`LICENSE.txt`](LICENSE.txt)）
-- **最終更新日**: 2026年12月12日
+- **最終更新日**: 2026年12月15日
 
 > [!IMPORTANT]
 > **ご利用前に必ずご確認ください**
-> 1. **診療記録下書きの事務補助ツールです**：本ソフトウェアは、診察会話等の音声をもとに Google の生成 AI を用いて SOAP 形式の下書きを作成する補助ツールです。診断・治療方針・処方の決定や医学的判断の代替には使用できません。また、薬機法上のプログラム医療機器（SaMD）としての承認・公的な非該当判断は取得していません。
-> 2. **「テスト環境」と「本番環境」を厳格に使い分けてください**：**テスト環境**は 100% 架空の会話・合成音声等専用であり、実患者情報や個人情報の入力は禁止です。**本番環境（Vertex AI 国内リージョン限定）** のみ、利用規約および所属機関の規定遵守のもと実診療の下書き補助として利用できます。
+> 1. **診療記録下書きの事務補助ツールです**：本ソフトウェアは、診察会話等の音声をもとに生成 AI を用いて SOAP 形式の下書きを作成する補助ツールです。診断・治療方針・処方の決定や医学的判断の代替には使用できません。また、薬機法上のプログラム医療機器（SaMD）としての承認・公的な非該当判断は取得していません。
+> 2. **Open Beta 現版は原則「非臨床・模擬音声専用」です（不正利用監視と運用方針）**：医療情報保護における本質的な懸念は「サーバーでの一時処理そのもの」よりも、Google Cloud Vertex AI の標準オンライン契約（クレジットカード払い）において不正利用監視（Abuse Monitoring）の一時保管および海外拠点含む Google 担当者の人手確認（閲覧・聴取）対象となり得る点にあります。Google 側の標準枠組みでは人手確認を確実に断つ手段がオプトアウト（ZDR 枠組み）となるため、人手確認や不要な保存が生じない新本番接続方式（国内ノーログ音声認識＋国内 ZDR LLM・閉鎖 LAN オンプレミス等）への刷新を検証中であり、**Open Beta 現版（`v2.1.1-beta.1`）では標準契約の個人利用における実患者・実臨床データの送信をお控えください**（※法人・正規代理店経由で個別に Abuse Monitoring オプトアウト〔ZDR〕契約を取得し、組織規程を満たして運用する場合を除く）。
 > 3. **通常送信後は元音声が自動削除されます**：通常送信（「選択した音声を送信」）では、画面への下書き表示後に元録音 WAV の自動削除を試行します（アプリから聞き直せません）。**必ず医師ご自身の診察時の認識・記憶・手元メモ等と照合して内容を確認・修正してください**（検証用に音声を残したい場合はテスト環境の「`⚡ 音声を残して送信 (SOAP検証用)`」を使用します）。
-> 4. **起動時同意**：初回起動時および規約改定時には、[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)（第15版）への同意が必要です。
+> 4. **起動時同意**：初回起動時および規約改定時には、[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)（第16版）への同意が必要です。
 
 ---
 
@@ -25,9 +25,9 @@ flowchart LR
 ```
 
 ### 主な機能
-- **ローカル音声録音（16kHz モノラル 16-bit PCM）**：入力音量レベルの確認、音声再生、改ざん・すり替え検知用の `MESA v2` HMAC 出自署名。録音中に外部通信は発生しません。
+- **ローカル音声録音（16kHz モノラル 16-bit PCM）**：入力音量レベルの確認（連続 5 秒無音・ミュート警告およびクリッピング警告付き）、音声再生、改ざん・すり替え検知用の `MESA v2` HMAC 出自署名。録音中に外部通信は発生しません。
 - **Ogg Opus 一時圧縮と直接インライン送信**：送信時に端末内で `audio/ogg` に圧縮し、Google API（`generateContent`）へ直接インライン送信します（Google Files API / GCS バケットは不使用）。
-- **SOAP 下書き表示と手動コピー**：生成結果は画面（メモリ）上のみに表示され、自動保存や電子カルテとの自動連携は行いません。医師が確認・修正したうえで手動でコピー＆ペーストして利用します。
+- **SOAP 下書き表示・要確認ハイライトと手動コピー**：生成結果は画面（メモリ）上のみに表示され、`不明瞭` / `要確認` / `聞き取り困難` の記述を背景色・文字色で自動ハイライトし件数を表示します（自動保存や電子カルテとの自動連携は行いません）。医師が確認・修正したうえで手動でコピー＆ペーストして利用します。
 - **システム指示（`Candidate_06`）とユーザーカスタマイズ**：音声にない情報の推測補完や患者要望と医師判断の混同を抑え、聞き取れたが一部不明瞭な箇所に `（不明瞭部分あり要確認）` を付記する固定のシステム指示を組み込んだうえで、出力形式指示（`soap_instructions.txt`）および専門用語辞書（`dictionary.json`）を調整できます（※完全な誤り防止や決定性は保証されません）。
 
 ### Google API への通信が発生する操作
@@ -45,12 +45,12 @@ MeSA から外部 AI へ通信を行うのは、次の **2 操作のみ** です
 | 区分 | 利用可能な接続先・認証方式 | リージョン制約 | 入力できる音声・データ | 主な用途 |
 |---|---|---|---|---|
 | **テスト環境** | Google AI Studio（API キー）<br>または Vertex AI（ADC 認証） | AI Studio：指定不可（処理国非固定）<br>Vertex AI：`global` 等も選択可 | **100% 架空の会話・模擬音声・合成音声のみ**<br>（※実患者情報・要配慮個人情報・無承諾の第三者肉声は禁止） | 導入テスト、プロンプトや辞書設定の検証（音声保持・外部音声ファイル送信機能あり） |
-| **本番環境** | Vertex AI（ADC 認証）のみ | **国内リージョン（東京 `asia-northeast1` ／ 大阪 `asia-northeast2`）にアプリ側で限定** | 医師の業務としての診察関連音声・口述メモ<br>（※利用規約第4条〜第6条および所属機関規定の遵守が前提） | 実診療の記録下書き補助（※大阪はモデル未提供の場合あり） |
+| **本番環境** | Vertex AI（ADC 認証）のみ | **国内リージョン（東京 `asia-northeast1` ／ 大阪 `asia-northeast2`）にアプリ側で限定** | **標準オンライン契約では模擬会話・合成音声等による検証専用（実患者・実臨床データ投入不可）**<br>（※法人／正規代理店経由で個別に Abuse Monitoring オプトアウト〔ZDR〕契約を取得し、利用規約・所属機関規定を満たす組織の運用を除く） | 人手確認等を回避できる新本番接続方式の検証完了までの暫定区分（大阪はモデル未提供の場合あり） |
 
 > [!NOTE]
-> **Google AI Studio / Vertex AI 側の規約・保持条件について**
+> **Google AI Studio / Vertex AI 側の規約・不正利用監視（Abuse Monitoring）・ZDR について**
 > - AI Studio **無料枠（`Unpaid Services`）** は Google 側の製品改善（学習）および人手レビューの対象となり、個人情報等の送信が規約で禁止されています。
-> - AI Studio 有料枠や Vertex AI でも、不正利用監視ログ、AI Studio 新規プロジェクトの Logs 既定保存（`2026-10-26` 以降）、暗黙キャッシュ等により **完全なゼロ保持にはならない場合** があります。また臨床利用制限条項に関する Google からの個別承認は取得していません。詳細は [`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md) 第5節をご確認ください。
+> - Vertex AI を含む **標準のオンライン契約（クレジットカード払い）** では、モデル学習に利用されない一方、不正利用監視ログ（Abuse Monitoring：一時保管および海外拠点含む人手確認可能性）が原則有効となります。必ずしも全方式で厳密な完全非保持（ZDR）自体が唯一の要件となるわけではありませんが、Google 側では人手確認リスクを確実に断つ手段が法人・正規代理店経由の個別オプトアウト（ZDR）契約となるため、一般契約では Open Beta 現版の実臨床利用を不可としています。詳細は [`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md) 第5節をご確認ください。
 
 ---
 
@@ -76,8 +76,8 @@ MeSA から外部 AI へ通信を行うのは、次の **2 操作のみ** です
 | **`README.md`**（本書） | MeSA Open Beta の全体概要・機能・環境区分・導入入口 |
 | **[`SETUP_GUIDE.txt`](SETUP_GUIDE.txt)** | 初回起動時の同意確認、AI Studio（API キー）および Vertex AI（ADC）の接続設定手順 |
 | **[`docs/USER_MANUAL.md`](docs/USER_MANUAL.md)** | 画面の見方、録音・送信・SOAP 修正・コピー、プロンプト・辞書設定の操作マニュアル |
-| **[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)** | **第15版（Open Beta 正本）**：利用条件、禁止事項、医師確認責任、SaMD 留保、免責事項 |
-| **[`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md)** | **第18版（Open Beta 正本）**：データ保護仕様、送信境界、Google 側保持条件、削除限界、緊急対応 |
+| **[`docs/USER_TERMS_AND_DISCLAIMER.md`](docs/USER_TERMS_AND_DISCLAIMER.md)** | **第16版（Open Beta 正本）**：利用条件、Open Beta 非臨床原則・法人 ZDR 例外、医師確認責任、SaMD 留保、免責事項 |
+| **[`docs/DATA_PRIVACY_AND_SECURITY_POLICY.md`](docs/DATA_PRIVACY_AND_SECURITY_POLICY.md)** | **第19版（Open Beta 正本）**：データ保護仕様、Google 側保持・Abuse Monitoring/ZDR 条件、削除限界、緊急対応 |
 | **[`LICENSE.txt`](LICENSE.txt)** | MeSA 本体の MIT License 原文（`Copyright (c) 2026 MZCMYK`） |
 | **[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)** | 同梱 OSS ライブラリ・ネイティブ DLL の著作権およびライセンス表示（`licenses/` フォルダ含む） |
 | **[`CHANGELOG.md`](CHANGELOG.md)** | バージョンごとの変更履歴 |
@@ -114,20 +114,30 @@ MeSA から外部 AI へ通信を行うのは、次の **2 操作のみ** です
 
 ---
 
-## 7. ソースからの実行・テスト・ビルド（開発者向け）
+## 7. ソースからの実行・テスト・ビルド（開発者・技術者向け）
 
-- **推奨環境**：Windows 11 (64-bit) ＋ **Python 3.14.8 (64-bit)**
-- **仮想環境と依存関係の導入**：
-  ```powershell
-  py -3.14-64 -m venv .venv_build
-  .\.venv_build\Scripts\python.exe -m pip install -r requirements-build.txt
-  ```
-- **単体テストの実行**：
-  ```powershell
-  .\.venv_build\Scripts\python.exe -m unittest discover -s tests
-  ```
-- **配布用フォルダ（`dist\MeSA\`）のビルド**：
-  ```powershell
-  .\build.bat
-  ```
-  ※ 実行時に必要な音声エンコード用ネイティブ DLL（`lib/libogg.dll`, `lib/opus.dll`, `lib/opusenc.dll`）はリポジトリ内に同梱されています（ライセンス詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照）。
+未署名の配布 EXE を使わずに Python 環境から直接起動したい場合や、ソースコードを確認してテスト・ビルドを行う場合は以下の手順を使用します。
+
+- **推奨環境**：Windows 11 (64-bit) ＋ **Python 3.14.8 (64-bit)**（※音声処理ネイティブ DLL や Windows 資格情報マネージャー等を使用するため Windows 環境前提です）
+
+### A. `.py` から直接起動する（実行のみ）
+```powershell
+py -3.14-64 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+```
+- 仮想環境作成後は、同梱の起動ランチャー **`.\run_mesa.bat`** でも起動できます（`MESA_VENV` 環境変数 → `.venv` → `.venv_build` の順に安全検出し、見つからない場合はシステム Python へ無断フォールバックせず案内を出して停止します）。
+
+### B. 単体テストの実行
+```powershell
+.\.venv\Scripts\python.exe tools/run_ci_tests.py
+```
+- CustomTkinter GUI テスト間の Tcl ハンドル干渉を回避するため、全テストモジュールを個別プロセスで順次実行します。
+
+### C. 配布用フォルダ（`dist\MeSA\`）の EXE ビルド
+```powershell
+py -3.14-64 -m venv .venv_build
+.\.venv_build\Scripts\python.exe -m pip install -r requirements-build.txt
+.\build.bat
+```
+※ 実行時に必要な音声エンコード用ネイティブ DLL（`lib/libogg.dll`, `lib/opus.dll`, `lib/opusenc.dll`）はリポジトリ内に同梱されています（ライセンス詳細は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) を参照）。

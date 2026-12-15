@@ -13,6 +13,7 @@ lib/*
 # PyInstaller / Build outputs
 build/
 dist/
+release_assets/
 *.manifest
 *.spec.bak
 
