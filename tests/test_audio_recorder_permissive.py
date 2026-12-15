@@ -6,25 +6,83 @@ MeSA AudioRecorder & SafeWaveWriter 単体テスト (Python 3.14.8 / Windows x64
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import patch
 import wave
 import numpy as np
+import sounddevice as sd
 from safe_wave_writer import SafeWaveWriter, RecordingStatus
 from audio_recorder import AudioRecorder
+
+
+def _has_real_input_device() -> bool:
+    try:
+        sd.check_input_settings(channels=1, dtype="int16", samplerate=16000)
+        return True
+    except Exception:
+        return False
+
+
+class _FakeInputStream:
+    """ヘッドレス CI 環境用の合成 16kHz PCM 入力ストリーム"""
+
+    def __init__(self, samplerate=16000, channels=1, dtype="int16", device=None, callback=None, **_kwargs):
+        self.samplerate = samplerate
+        self.channels = channels
+        self.callback = callback
+        self.active = False
+        self._thread = None
+
+    def start(self):
+        self.active = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        chunk_frames = max(1, int(self.samplerate * 0.05))
+        sample_block = np.full((chunk_frames, self.channels), 120, dtype=np.int16)
+        while self.active:
+            if self.callback:
+                try:
+                    self.callback(sample_block, chunk_frames, None, None)
+                except Exception:
+                    pass
+            time.sleep(0.05)
+
+    def stop(self):
+        self.active = False
+        if self._thread:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+
+    def close(self):
+        self.stop()
 
 
 class TestPermissiveAudioRecorder(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp(prefix="mesa_test_rec_")
         self.recorder = AudioRecorder(output_dir=self.test_dir, sample_rate=16000, channels=1)
+        self._audio_patchers = []
+        if not _has_real_input_device():
+            p_check = patch("audio_recorder.sd.check_input_settings", return_value=None)
+            p_stream = patch("audio_recorder.sd.InputStream", side_effect=lambda *a, **kw: _FakeInputStream(*a, **kw))
+            p_check.start()
+            p_stream.start()
+            self._audio_patchers.extend([p_check, p_stream])
 
     def tearDown(self):
-        if self.recorder.is_recording:
-            try:
-                self.recorder.stop_recording()
-            except Exception:
-                pass
+        try:
+            if self.recorder.is_recording:
+                try:
+                    self.recorder.stop_recording()
+                except Exception:
+                    pass
+        finally:
+            for p in reversed(getattr(self, "_audio_patchers", [])):
+                p.stop()
         if os.path.exists(self.test_dir):
             shutil.rmtree(self.test_dir, ignore_errors=True)
 
