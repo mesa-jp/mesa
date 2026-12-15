@@ -139,8 +139,62 @@ class TestCustomTkinterPrototype(unittest.TestCase):
 
     def test_06_gui_recording_flow_and_vu_polling(self):
         """GUIの録音開始 $\to$ 非ブロッキングVUメーター更新 $\to$ 録音停止 $\to$ リスト追加 $\to$ 再生 の結合動作"""
+        import contextlib
+        import threading
         import time
         import os
+        import numpy as np
+        import sounddevice as sd
+
+        def _has_audio_hw() -> tuple[bool, bool]:
+            has_in = False
+            has_out = False
+            try:
+                sd.check_input_settings(channels=1, dtype="int16", samplerate=16000)
+                has_in = True
+            except Exception:
+                pass
+            try:
+                sd.check_output_settings(channels=1, samplerate=16000)
+                has_out = True
+            except Exception:
+                pass
+            return has_in, has_out
+
+        class _FakeGuiInputStream:
+            def __init__(self, samplerate=16000, channels=1, dtype="int16", device=None, callback=None, **_kwargs):
+                self.samplerate = samplerate
+                self.channels = channels
+                self.callback = callback
+                self.active = False
+                self._thread = None
+
+            def start(self):
+                self.active = True
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+            def _run(self):
+                chunk_frames = max(1, int(self.samplerate * 0.05))
+                block = np.full((chunk_frames, self.channels), 120, dtype=np.int16)
+                while self.active:
+                    if self.callback:
+                        try:
+                            self.callback(block, chunk_frames, None, None)
+                        except Exception:
+                            pass
+                    time.sleep(0.05)
+
+            def stop(self):
+                self.active = False
+                if self._thread:
+                    self._thread.join(timeout=1.0)
+                    self._thread = None
+
+            def close(self):
+                self.stop()
+
+        has_in, has_out = _has_audio_hw()
 
         # 未保存SOAPモーダルを回避するため一旦フラグを倒す
         self.app.has_unsaved_soap = False
@@ -152,50 +206,58 @@ class TestCustomTkinterPrototype(unittest.TestCase):
             api_verification_status="verified"
         )
         self.app.current_env = "TEST"
-        with patch.object(self.app, "get_active_profile", return_value=test_p), \
-             patch("keyring.get_password", return_value="dummy_key_for_test"):
+        with contextlib.ExitStack() as stack:
+            if not has_in:
+                stack.enter_context(patch("audio_recorder.sd.check_input_settings", return_value=None))
+                stack.enter_context(patch("audio_recorder.sd.InputStream", side_effect=lambda *a, **kw: _FakeGuiInputStream(*a, **kw)))
+            if not has_out:
+                stack.enter_context(patch("main.sd.play", return_value=None))
+                stack.enter_context(patch("main.sd.stop", return_value=None))
+            stack.enter_context(patch.object(self.app, "get_active_profile", return_value=test_p))
+            stack.enter_context(patch("keyring.get_password", return_value="dummy_key_for_test"))
+
             self.app._on_record_start()
-        self.assertTrue(self.app.is_recording)
-        self.assertTrue(self.app.recorder.is_recording)
-        self.assertEqual(self.app.btn_start_record.cget("state"), "disabled")
-        self.assertEqual(self.app.btn_stop_record.cget("state"), "normal")
+            self.assertTrue(self.app.is_recording)
+            self.assertTrue(self.app.recorder.is_recording)
+            self.assertEqual(self.app.btn_start_record.cget("state"), "disabled")
+            self.assertEqual(self.app.btn_stop_record.cget("state"), "normal")
 
-        # 0.5秒間イベントループを回して録音とVUキューを更新
-        t0 = time.time()
-        while time.time() - t0 < 0.5:
+            # 0.5秒間イベントループを回して録音とVUキューを更新
+            t0 = time.time()
+            while time.time() - t0 < 0.5:
+                self.app.update()
+                time.sleep(0.05)
+
+            # 録音停止
+            self.app._on_record_stop()
+            self.assertFalse(self.app.is_recording)
+            self.assertFalse(self.app.recorder.is_recording)
+            self.assertEqual(self.app.btn_start_record.cget("state"), "normal")
+            self.assertEqual(self.app.btn_stop_record.cget("state"), "disabled")
+
+            # 先頭に追加された録音エントリの確認
+            new_entry = self.app.listbox.get(0)
+            recorded_path = self.app._extract_filepath_from_entry(new_entry)
+            self.assertTrue(os.path.exists(recorded_path), f"録音ファイルが存在すること: {recorded_path}")
+
+            # 再生ボタン押下テスト
+            self.app._on_play_selected()
             self.app.update()
-            time.sleep(0.05)
+            self.assertEqual(self.app.btn_play_selected.cget("state"), "disabled")
+            self.assertEqual(self.app.btn_stop_playback.cget("state"), "normal")
 
-        # 録音停止
-        self.app._on_record_stop()
-        self.assertFalse(self.app.is_recording)
-        self.assertFalse(self.app.recorder.is_recording)
-        self.assertEqual(self.app.btn_start_record.cget("state"), "normal")
-        self.assertEqual(self.app.btn_stop_record.cget("state"), "disabled")
+            # 停止ボタン押下テスト
+            self.app._on_stop_playback()
+            self.app.update()
+            self.assertEqual(self.app.btn_play_selected.cget("state"), "normal")
+            self.assertEqual(self.app.btn_stop_playback.cget("state"), "disabled")
 
-        # 先頭に追加された録音エントリの確認
-        new_entry = self.app.listbox.get(0)
-        recorded_path = self.app._extract_filepath_from_entry(new_entry)
-        self.assertTrue(os.path.exists(recorded_path), f"録音ファイルが存在すること: {recorded_path}")
-
-        # 再生ボタン押下テスト
-        self.app._on_play_selected()
-        self.app.update()
-        self.assertEqual(self.app.btn_play_selected.cget("state"), "disabled")
-        self.assertEqual(self.app.btn_stop_playback.cget("state"), "normal")
-
-        # 停止ボタン押下テスト
-        self.app._on_stop_playback()
-        self.app.update()
-        self.assertEqual(self.app.btn_play_selected.cget("state"), "normal")
-        self.assertEqual(self.app.btn_stop_playback.cget("state"), "disabled")
-
-        # クリーンアップ
-        if os.path.exists(recorded_path):
-            try:
-                os.remove(recorded_path)
-            except Exception:
-                pass
+            # クリーンアップ
+            if os.path.exists(recorded_path):
+                try:
+                    os.remove(recorded_path)
+                except Exception:
+                    pass
 
     def test_07_playback_auto_finish_and_seek_bar(self):
         """再生シークバーの操作・時間表示・および再生完了時の自動停止（ボタン復帰）テスト"""

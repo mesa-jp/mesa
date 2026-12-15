@@ -63,6 +63,61 @@ class TestM03RecordingAndDeletionPolicy(unittest.TestCase):
             self.app.active_key = orig_active_key
             self.app.active_key_info = orig_active_key_info
 
+    @contextlib.contextmanager
+    def _fake_input_stream_if_no_mic(self):
+        """CI 等のマイク非搭載環境でも録音ポリシー試験を実行できるよう入力ストリームを補完"""
+        import threading
+        import time
+        import numpy as np
+        import sounddevice as sd
+
+        try:
+            sd.check_input_settings(channels=1, dtype="int16", samplerate=16000)
+            has_in = True
+        except Exception:
+            has_in = False
+
+        if has_in:
+            yield
+            return
+
+        class _FakeM03InputStream:
+            def __init__(self, samplerate=16000, channels=1, dtype="int16", device=None, callback=None, **_kwargs):
+                self.samplerate = samplerate
+                self.channels = channels
+                self.callback = callback
+                self.active = False
+                self._thread = None
+
+            def start(self):
+                self.active = True
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+            def _run(self):
+                chunk_frames = max(1, int(self.samplerate * 0.05))
+                block = np.full((chunk_frames, self.channels), 100, dtype=np.int16)
+                while self.active:
+                    if self.callback:
+                        try:
+                            self.callback(block, chunk_frames, None, None)
+                        except Exception:
+                            pass
+                    time.sleep(0.05)
+
+            def stop(self):
+                self.active = False
+                if self._thread:
+                    self._thread.join(timeout=1.0)
+                    self._thread = None
+
+            def close(self):
+                self.stop()
+
+        with patch("audio_recorder.sd.check_input_settings", return_value=None), \
+             patch("audio_recorder.sd.InputStream", side_effect=lambda *a, **kw: _FakeM03InputStream(*a, **kw)):
+            yield
+
     def setUp(self):
         # 既存ファイルのクリーンアップ
         for f in os.listdir(self.records_dir):
@@ -155,7 +210,8 @@ class TestM03RecordingAndDeletionPolicy(unittest.TestCase):
                 auth_type="adc", project_id="my-gcp-proj", credential_ref="", is_active=True,
                 api_verification_status="verified"
             )
-            with patch.object(self.app, "get_active_profile", return_value=prod_p), \
+            with self._fake_input_stream_if_no_mic(), \
+                 patch.object(self.app, "get_active_profile", return_value=prod_p), \
                  patch("google.auth.default") as mock_google_auth, \
                  patch("subprocess.check_output") as mock_subp, \
                  patch("main.messagebox.showerror") as mock_err:
@@ -222,7 +278,8 @@ class TestM03RecordingAndDeletionPolicy(unittest.TestCase):
                 auth_type="api_key", credential_ref="ref_missing", is_active=True,
                 api_verification_status="unverified"
             )
-            with patch.object(self.app, "get_active_profile", return_value=test_p), \
+            with self._fake_input_stream_if_no_mic(), \
+                 patch.object(self.app, "get_active_profile", return_value=test_p), \
                  patch("keyring.get_password", return_value=None), \
                  patch("main.messagebox.showerror") as mock_old_err, \
                  patch.object(self.app, "_show_connection_unverified_warning_modal") as mock_modal:
