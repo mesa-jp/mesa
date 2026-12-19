@@ -451,10 +451,12 @@ class TestOBMT01ModelCatalogAndMismatch(unittest.TestCase):
         self.assertEqual(resolve_temperature_for_model("gemini-4-hydrogen", data, status), (None, "listed_omit"))
 
         note = get_verified_models_note(data)
-        self.assertIn("2026/12/12 疎通確認したモデル", note)
+        self.assertIn("2026/12/19 疎通確認したモデル", note)
         self.assertIn("4-hydro", note)
         self.assertIn("Vertex AI(東京): 3.5 / 3.8", note)
+        self.assertIn("Bedrock(東京/JP): Sonnet 4.6", note)
         self.assertIn("4-hydro", get_verified_models_note({}))
+        self.assertIn("Bedrock(東京/JP): Sonnet 4.6", get_verified_models_note({}))
 
         cfg = ConfigManager()
         cfg.save_profiles([

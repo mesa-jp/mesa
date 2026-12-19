@@ -2,16 +2,18 @@
   MeSA (Medical SOAP Assistant) セットアップ手順書 (Open Beta 版)
 ======================================================================
 文書ID: MESA-GUIDE-SETUP-001
-版数  : 第3.1.0版 (Open Beta 適用版)
-更新日: 2026-12-15
-対象  : Medical SOAP Assistant (MeSA) v2.1.1-beta.1 (Windows 64-bit)
+版数  : 第3.2.0版 (Open Beta 適用版)
+更新日: 2026-12-19
+対象  : Medical SOAP Assistant (MeSA) v2.2.0-beta.1 (Windows 64-bit)
 
-本書は、MeSA を PC へ導入し、Google AI サービス（Google AI Studio または
-Google Cloud Vertex AI）との接続設定および初回動作確認を行うための
-セットアップ手順書です。
+本書は、MeSA を PC へ導入し、外部 AI サービス（AmiVoice Cloud Platform＋
+Amazon Bedrock、Google AI Studio、または Google Cloud Vertex AI）との
+接続設定および初回動作確認を行うためのセットアップ手順書です。
 ※利用条件・禁止事項・法務事項の詳細は「docs\USER_TERMS_AND_DISCLAIMER.md」
- （第16版）、データ保護・Google 側の保持条件の詳細は
- 「docs\DATA_PRIVACY_AND_SECURITY_POLICY.md」（第19版）をご参照ください。
+ （第17版）、データ保護・各サービス側の保持条件の詳細は
+ 「docs\DATA_PRIVACY_AND_SECURITY_POLICY.md」（第20版）をご参照ください。
+※図解付きの最新接続ガイド（AmiVoice + Amazon Bedrock 設定手順を含む）は
+  公式製品サイト（https://mesa-jp.github.io/）もご参照ください。
 
 ----------------------------------------------------------------------
 目次

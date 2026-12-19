@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-12",
-  "verified_models_note": "2026/12/12 疎通確認したモデル\nAI Studio: 3.6 / 3.8 / 4-hydro\nVertex AI(東京): 3.5 / 3.8",
+  "updated_at": "2026-12-19",
+  "verified_models_note": "2026/12/19 疎通確認したモデル\nAI Studio: 3.6 / 3.8 / 4-hydro\nVertex AI(東京): 3.5 / 3.8\nBedrock(東京/JP): Sonnet 4.6",
   "providers": {
     "google_ai_studio": [
       "gemini-3.6-flash",
@@ -13,8 +13,7 @@
       "gemini-3.8-flash"
     ],
     "amivoice_bedrock": [
-      "jp.anthropic.claude-sonnet-4-6",
-      "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
+      "jp.anthropic.claude-sonnet-4-6"
     ]
   },
   "models": {

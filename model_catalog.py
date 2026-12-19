@@ -28,14 +28,14 @@ FALLBACK_PROVIDER_CANDIDATES: dict[str, list[str]] = {
     ],
     "amivoice_bedrock": [
         "jp.anthropic.claude-sonnet-4-6",
-        "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
     ],
 }
 
 FALLBACK_VERIFIED_MODELS_NOTE: str = (
-    "2026/12/12 疎通確認したモデル\n"
+    "2026/12/19 疎通確認したモデル\n"
     "AI Studio: 3.6 / 3.8 / 4-hydro\n"
-    "Vertex AI(東京): 3.5 / 3.8"
+    "Vertex AI(東京): 3.5 / 3.8\n"
+    "Bedrock(東京/JP): Sonnet 4.6"
 )
 
 

@@ -2,6 +2,23 @@
 
 ---
 
+## [v2.2.0-beta.1] - 2026-12-19 (Open Beta)
+
+### 国内 ZDR 2 段階接続（AmiVoice nolog ＋ Amazon Bedrock 東京/`jp.*`）の新設
+- **プロバイダー基盤の刷新（`providers/`）**：従来の Google 一体型（Google AI Studio / Vertex AI）に加え、音声認識（STT）→ SOAP 生成（LLM）の 2 段階パイプライン（`TwoStageSoapProvider`）を新設しました（将来のオンプレミス LAN 接続や院内中継ゲートウェイ増設にも対応できる共通契約設計、新規 pip 依存ライブラリゼロ）。
+- **AmiVoice Cloud Platform（`/v1/nolog/recognize`）連携**：医療向けエンジン（`-a-medical`）・ログ保存なしエンドポイント強制固定（Fail-Closed）・話者分離（`segmenterProperties=useDiarizer=1`、UI で ON/OFF 切替可）・補助辞書 JSON の URL エンコード `profileWords` 自動動的変換（サーバー非保存）を実装しました。
+- **Amazon Bedrock Runtime（東京 `ap-northeast-1` / `jp.*`）連携**：データ保持設定（「設定 → データ保持なし」）が適用される標準 `bedrock-runtime` エンドポイントおよび日本国内クロスリージョン推論プロファイル（`jp.*` プレフィックス、既定 `jp.anthropic.claude-sonnet-4-6`）に強制固定し、短期（12 時間）/ 長期共通の Bearer API キーに対応しました。
+- **Claude 向けシステムプロンプト優越性の構造化**：Bedrock 送信時に `<system_policy priority="highest" override_user="strict">`・`<user_formatting_preferences priority="low">`・`<transcript>` の XML 階層で権限境界を分離し、システム指示と競合するユーザー指示への耐性を強化しました（Gemini 側の固定システムプロンプト本文は不変）。
+- **送信中 3 段階進捗表示**：2 段階プロバイダー利用時は `[1/3] Ogg Opus 圧縮` → `[2/3] AmiVoice (nolog) 文字起こし` → `[3/3] Amazon Bedrock (東京/JP) SOAP 下書き生成` と段階表示するようにしました。
+
+### 資格情報保護・設定ファイル版数（`profiles.dat` v2）・文書改訂
+- **Windows 資格情報マネージャーの長尺キー自動分割保存**：Amazon Bedrock 短期キー（約 1,300 文字超）が Windows `CredWrite` 1 エントリ上限（2,560 バイト）を超える問題に対応するため、2 鍵（`:stt` / `:llm`）管理および長尺キーの 900 文字単位自動分割保存・復元（欠損時 Fail-Closed）・ロールバック・一括削除を実装しました。
+- **ログ・UI の機密マスク強化**：`PrivacySanitizingFilter` へ Amazon Bedrock（`ABSK...`）・AWS・AmiVoice キーのパターンおよび実行時完全一致スクラバーを追加しました。
+- **`profiles.dat` v2 化（`MESA_DAT\x02`）**：旧版 `v1`（`v2.1.1-beta.1` 以前）の設定ファイルはそのまま読み込みつつ保存時は `v2` で書き出し、旧版で誤って開いた際に破損ではなく `UNSUPPORTED_VERSION` として原本を安全保護するようにしました。未対応バージョン案内には公式ホームページ URL（`https://mesa-jp.github.io/`）を追記しました。
+- **配布文書・規約・カタログの更新**：利用規約を **第17版（`open-beta-v17`）**、データ保護仕様書を **第20版** へ改訂（アップデート初回起動時に再同意画面が表示されます）。`model_catalog.json` の疎通確認メモへ `Bedrock(東京/JP): Sonnet 4.6` を反映しました。
+
+---
+
 ## [v2.1.1-beta.1] - 2026-12-15 (Open Beta)
 
 ### 運用方針・不正利用監視（人手確認・ZDR）リスクに伴う文書・規約改訂
