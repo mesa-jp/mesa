@@ -23,6 +23,30 @@ class PipelineType(str, Enum):
     GATEWAY = "gateway"            # 将来の院内中継サーバー型（MeSArver）
 
 
+class ProviderApiError(RuntimeError):
+    """プロバイダー固有の HTTP / API エラーを統一形式で上位へ伝播する例外。"""
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        message: str,
+        detail: str,
+        error_code: str = "API_ERROR",
+        error_type: str = "ProviderApiError",
+        error_category: str = "API_ERROR",
+        status_code: Optional[int] = None,
+    ):
+        super().__init__(detail or message)
+        self.provider = provider
+        self.message = message
+        self.detail = detail
+        self.error_code = error_code
+        self.error_type = error_type
+        self.error_category = error_category
+        self.status_code = status_code
+
+
 @dataclass(frozen=True)
 class SttResult:
     """音声文字起こし（STT）ステージの統一結果。"""

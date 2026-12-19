@@ -11,6 +11,10 @@
     "vertex_ai": [
       "gemini-3.5-flash",
       "gemini-3.8-flash"
+    ],
+    "amivoice_bedrock": [
+      "jp.anthropic.claude-sonnet-4-6",
+      "jp.anthropic.claude-haiku-4-5-20251001-v1:0"
     ]
   },
   "models": {
@@ -38,6 +42,18 @@
     },
     "gemini-4-hydrogen": {
       "send_temperature": false
+    },
+    "jp.anthropic.claude-sonnet-4-6": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "jp.anthropic.claude-haiku-4-5-20251001-v1:0": {
+      "send_temperature": true,
+      "temperature": 0.0
+    },
+    "jp.anthropic.claude-haiku-5-5": {
+      "send_temperature": true,
+      "temperature": 0.0
     }
   }
 }

@@ -1,0 +1,456 @@
+"""AmiVoice Cloud Platform 同期 HTTP（ログ保存なし）STT プロバイダー。
+
+【セキュリティ・ZDR 設計（Fail-Closed）】
+1. 送信先 URL は必ずログ保存なし同期 HTTP エンドポイント
+   `https://acp-api.amivoice.com/v1/nolog/recognize` に強制固定する。
+   （SLA 2.11 により音声データ・認識結果ログ・profileWords ともにサーバー非保存）
+2. API キーは `Authorization: Bearer <token>` ヘッダーで送信し、
+   クエリ文字列やマルチパート本文（`u=`）には含めない。
+3. 既存 MeSA ローカル辞書 JSON（`canonical` / `readings`）は送信時のみ
+   `profileWords` 形式（値のみ URL エンコード・クォートなし）へ自動変換して添付する。
+   マイページ登録辞書（`profileId`）との同時指定は公式非推奨のため排他制御とする。
+4. 新規外部依存ゼロ（MeSA 同梱の `httpx` のみ使用）。
+"""
+
+from __future__ import annotations
+
+import re
+import time
+import urllib.parse
+import uuid
+from typing import Any, Optional
+
+import httpx
+
+from app_logger import PrivacySanitizingFilter
+from providers.base import ProgressCallback, ProviderApiError, SttProvider, SttResult
+
+AMIVOICE_NOLOG_URL = "https://acp-api.amivoice.com/v1/nolog/recognize"
+AMIVOICE_ALLOWED_URL_PREFIX = "https://acp-api.amivoice.com/v1/nolog/"
+DEFAULT_AMIVOICE_ENGINE = "-a-medical"
+DEFAULT_AMIVOICE_TIMEOUT_SEC = 300.0
+DEFAULT_MAX_PROFILE_WORDS_ENCODED_BYTES = 16 * 1024  # 16 KiB 安全上限
+
+_RE_ENGINE_NAME = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+_RE_SANITIZE_WORD = re.compile(r"[\r\n\t|]+")
+_RE_WHITESPACE = re.compile(r"\s+")
+
+
+def convert_dictionary_to_profile_words(
+    dictionary_data: Optional[dict[str, Any]],
+    *,
+    max_encoded_bytes: int = DEFAULT_MAX_PROFILE_WORDS_ENCODED_BYTES,
+) -> tuple[str, int]:
+    """MeSA の既存ローカル辞書 JSON を AmiVoice `profileWords` 文字列へ変換する。
+
+    入力例:
+      {
+        "enabled": true,
+        "terms": [
+          {"canonical": "第一病院", "readings": ["だいいちびょういん"], "category": "病院名"},
+          {"canonical": "レルベア", "readings": ["れるべあ"]}
+        ]
+      }
+
+    戻り値:
+      (url_encoded_profile_words_value, registered_pair_count)
+      ※辞書無効・空の場合は ("", 0)。
+      ※AmiVoice 仕様により、値全体のみを URL エンコードし、外側にクォートは付けない。
+    """
+    if not isinstance(dictionary_data, dict):
+        return "", 0
+    if not dictionary_data.get("enabled", False):
+        return "", 0
+
+    terms = dictionary_data.get("terms")
+    if not isinstance(terms, list) or not terms:
+        return "", 0
+
+    pairs: list[str] = []
+    seen: set[str] = set()
+
+    for entry in terms:
+        if not isinstance(entry, dict):
+            continue
+        raw_written = str(entry.get("canonical") or "").strip()
+        if not raw_written:
+            continue
+        # パイプ・改行・空白は profileWords 区切り構文を壊すため除去・正規化
+        written = _RE_WHITESPACE.sub("", _RE_SANITIZE_WORD.sub("", raw_written))
+        if not written:
+            continue
+
+        readings = entry.get("readings")
+        if not isinstance(readings, list):
+            continue
+        for raw_spoken in readings:
+            if not isinstance(raw_spoken, str):
+                continue
+            spoken = _RE_WHITESPACE.sub("", _RE_SANITIZE_WORD.sub("", raw_spoken.strip()))
+            if not spoken:
+                continue
+            pair = f"{written} {spoken}"
+            if pair not in seen:
+                seen.add(pair)
+                pairs.append(pair)
+
+    if not pairs:
+        return "", 0
+
+    # 安全上限（エンコード後バイト長）を超えない範囲で先頭から採用
+    accepted_pairs: list[str] = []
+    current_encoded = ""
+    for pair in pairs:
+        candidate = "|".join(accepted_pairs + [pair])
+        encoded = urllib.parse.quote(candidate, safe="")
+        if len(encoded.encode("ascii")) > max_encoded_bytes:
+            break
+        accepted_pairs.append(pair)
+        current_encoded = encoded
+
+    return current_encoded, len(accepted_pairs)
+
+
+def build_amivoice_multipart_body(
+    d_param: str,
+    audio_bytes: bytes,
+    *,
+    filename: str = "audio.ogg",
+    mime_type: str = "audio/ogg",
+) -> tuple[bytes, str]:
+    """AmiVoice 同期 HTTP 仕様に準拠した multipart/form-data ボディを構築する。
+
+    仕様上、音声パート（`a`）は必ずマルチパートの最終パートに配置する。
+    """
+    boundary = f"----MeSAAmiVoice{uuid.uuid4().hex}"
+    crlf = b"\r\n"
+    safe_name = re.sub(r'[\r\n"\\/]+', "_", (filename or "audio.ogg").strip()) or "audio.ogg"
+    safe_mime = (mime_type or "audio/ogg").strip()
+
+    parts = [
+        f"--{boundary}".encode("ascii"),
+        b'Content-Disposition: form-data; name="d"',
+        b"",
+        d_param.encode("utf-8"),
+        f"--{boundary}".encode("ascii"),
+        f'Content-Disposition: form-data; name="a"; filename="{safe_name}"'.encode("utf-8"),
+        f"Content-Type: {safe_mime}".encode("ascii"),
+        b"",
+        audio_bytes,
+        f"--{boundary}--".encode("ascii"),
+        b"",
+    ]
+    body = crlf.join(parts)
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: bool = True) -> SttResult:
+    """AmiVoice 応答 JSON から話者分離付きテキスト（または通常テキスト）を抽出する。"""
+    raw_text = str(data.get("text") or "").strip()
+
+    turns: list[tuple[str, list[str]]] = []
+    token_count = 0
+    labeled_count = 0
+    speakers_order: list[str] = []
+    speakers_seen: set[str] = set()
+
+    def _consume(tokens: list[Any]) -> None:
+        nonlocal token_count, labeled_count
+        for tok in tokens:
+            if not isinstance(tok, dict):
+                continue
+            token_count += 1
+            word = str(tok.get("written") or tok.get("text") or "")
+            label = str(tok.get("label") or "").strip()
+            if label:
+                labeled_count += 1
+                if label not in speakers_seen:
+                    speakers_seen.add(label)
+                    speakers_order.append(label)
+            if not word:
+                continue
+            eff_label = label or "speaker?"
+            if turns and turns[-1][0] == eff_label:
+                turns[-1][1].append(word)
+            else:
+                turns.append((eff_label, [word]))
+
+    if isinstance(data.get("results"), list):
+        for res in data["results"]:
+            if isinstance(res, dict) and isinstance(res.get("tokens"), list):
+                _consume(res["tokens"])
+    elif isinstance(data.get("segments"), list):
+        for seg in data["segments"]:
+            if isinstance(seg, dict) and isinstance(seg.get("results"), list):
+                for res in seg["results"]:
+                    if isinstance(res, dict) and isinstance(res.get("tokens"), list):
+                        _consume(res["tokens"])
+
+    if diarization_enabled and labeled_count > 0 and turns:
+        lines = [
+            f"[{label}] {''.join(words).strip()}"
+            for label, words in turns
+            if "".join(words).strip()
+        ]
+        formatted_text = "\n".join(lines).strip() or raw_text
+    else:
+        formatted_text = raw_text
+
+    return SttResult(
+        text=formatted_text,
+        raw_text=raw_text,
+        speakers=tuple(speakers_order),
+        labeled_token_count=labeled_count,
+        total_token_count=token_count,
+        provider="amivoice",
+    )
+
+
+def classify_amivoice_http_error(status_code: int, body_text: str = "") -> ProviderApiError:
+    """AmiVoice HTTP エラーを医療従事者向け日本語メッセージへ統一分類する。"""
+    if status_code == 401:
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 認証エラー",
+            detail=(
+                "エラー：401（AmiVoice 認証エラー）\n"
+                "AmiVoice APIキーが無効または期限切れの可能性があります。「AI接続設定」で AmiVoice APIキーをご確認ください。"
+            ),
+            error_code="HTTP_401",
+            error_type="AmiVoiceAuthError",
+            error_category="AUTH_ERROR",
+            status_code=status_code,
+        )
+    if status_code == 403:
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice アクセス権限エラー",
+            detail=(
+                "エラー：403（AmiVoice アクセス拒否）\n"
+                "AmiVoice の契約状態・クレジットカード登録状況・APIキー権限をご確認ください"
+                "（新規登録直後は反映まで 10 分ほどかかる場合があります）。"
+            ),
+            error_code="HTTP_403",
+            error_type="AmiVoiceForbiddenError",
+            error_category="AUTH_ERROR",
+            status_code=status_code,
+        )
+    if status_code in (413, 414, 431):
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 送信サイズ上限超過",
+            detail=(
+                f"エラー：{status_code}（AmiVoice リクエストサイズ超過）\n"
+                "音声ファイルまたは辞書データの上限を超えました。録音時間を短くするか、補助辞書の登録語数を見直してください。"
+            ),
+            error_code="SIZE_EXCEEDED",
+            error_type="AmiVoiceSizeError",
+            error_category="CONFIG_ERROR",
+            status_code=status_code,
+        )
+    if status_code == 429:
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 利用制限",
+            detail=(
+                "エラー：429（AmiVoice レート制限・同時接続上限）\n"
+                "AmiVoice API の同時利用数またはレート制限に達しました。少し時間をおいてから再度お試しください。"
+            ),
+            error_code="HTTP_429",
+            error_type="AmiVoiceRateLimitError",
+            error_category="API_ERROR",
+            status_code=status_code,
+        )
+    if status_code in (500, 502, 503, 504):
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 一時障害",
+            detail=(
+                f"エラー：{status_code}（AmiVoice 側の一時障害・高負荷）\n"
+                "AmiVoice サーバー側で一時的な障害または混雑が発生しています。しばらく待ってから再度お試しください。"
+            ),
+            error_code="HTTP_5XX",
+            error_type="AmiVoiceServerError",
+            error_category="API_ERROR",
+            status_code=status_code,
+        )
+    return ProviderApiError(
+        provider="amivoice",
+        message="AmiVoice 通信エラー",
+        detail=(
+            f"エラー：{status_code}（AmiVoice 通信エラー）\n"
+            "AmiVoice 音声認識サーバーとの通信中にエラーが発生しました。接続設定とネットワーク環境をご確認ください。"
+        ),
+        error_code="API_ERROR",
+        error_type="AmiVoiceApiError",
+        error_category="API_ERROR",
+        status_code=status_code,
+    )
+
+
+class AmiVoiceSttProvider(SttProvider):
+    """AmiVoice Cloud Platform（医療・ログ保存なし同期 HTTP）プロバイダー。"""
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        engine: str = DEFAULT_AMIVOICE_ENGINE,
+        diarization_enabled: bool = True,
+        endpoint_url: str = AMIVOICE_NOLOG_URL,
+        timeout_sec: float = DEFAULT_AMIVOICE_TIMEOUT_SEC,
+        profile_id: str = "",
+        http_client: Optional[httpx.Client] = None,
+    ):
+        self._api_key = (api_key or "").strip()
+        self.engine = (engine or DEFAULT_AMIVOICE_ENGINE).strip()
+        self.diarization_enabled = bool(diarization_enabled)
+        self.endpoint_url = (endpoint_url or AMIVOICE_NOLOG_URL).strip()
+        self.timeout_sec = float(timeout_sec) if timeout_sec else DEFAULT_AMIVOICE_TIMEOUT_SEC
+        self.profile_id = (profile_id or "").strip()
+        self._http_client = http_client
+
+        self.validate_config()
+        # ログ漏洩防止の最終防衛線として実行時シークレットへ登録
+        PrivacySanitizingFilter.register_secret(self._api_key)
+
+    def validate_config(self) -> None:
+        if not self._api_key:
+            raise ValueError("AmiVoice APIキーが設定されていません。設定画面から入力してください。")
+        # 厳格な ZDR (nolog) 強制: /v1/nolog/ 以外のエンドポイントは一切拒否 (Fail-Closed)
+        if not self.endpoint_url.startswith(AMIVOICE_ALLOWED_URL_PREFIX):
+            raise ValueError(
+                f"AmiVoice の送信先はログ保存なしエンドポイント ({AMIVOICE_NOLOG_URL}) のみ許可されています。"
+            )
+        if not _RE_ENGINE_NAME.match(self.engine):
+            raise ValueError(f"AmiVoice エンジン名の形式が不正です: {self.engine!r}")
+        if self.profile_id and any(c.isspace() for c in self.profile_id):
+            raise ValueError("AmiVoice profileId に空白を含めることはできません。")
+
+    def get_endpoint_info(self) -> dict[str, Any]:
+        parsed = urllib.parse.urlparse(self.endpoint_url)
+        return {
+            "provider": "amivoice",
+            "endpoint": parsed.netloc or "acp-api.amivoice.com",
+            "path": parsed.path,
+            "nolog": True,
+            "engine": self.engine,
+            "diarization": self.diarization_enabled,
+        }
+
+    def build_domain_param(
+        self,
+        dictionary_data: Optional[dict[str, Any]] = None,
+    ) -> str:
+        """AmiVoice の `d` パラメータ文字列を構築する。"""
+        d_parts = [f"grammarFileNames={self.engine}"]
+        if self.diarization_enabled:
+            # 同期 HTTP では speakerDiarization=True ではなく segmenterProperties=useDiarizer=1 を使用
+            d_parts.append("segmenterProperties=useDiarizer=1")
+
+        if self.profile_id:
+            # 公式仕様上 profileId と profileWords の同時指定は非推奨（上書き恐れ）のため厳格排他
+            encoded_pid = urllib.parse.quote(self.profile_id, safe="")
+            d_parts.append(f"profileId={encoded_pid}")
+        else:
+            encoded_words, _ = convert_dictionary_to_profile_words(dictionary_data)
+            if encoded_words:
+                d_parts.append(f"profileWords={encoded_words}")
+
+        return " ".join(d_parts)
+
+    def transcribe(
+        self,
+        audio_bytes: bytes,
+        *,
+        mime_type: str = "audio/ogg",
+        filename: str = "audio.ogg",
+        dictionary_data: Optional[dict[str, Any]] = None,
+        progress_callback: Optional[ProgressCallback] = None,
+    ) -> SttResult:
+        if not audio_bytes:
+            raise ValueError("文字起こし対象の音声データが空です。")
+
+        d_param = self.build_domain_param(dictionary_data)
+        body, content_type = build_amivoice_multipart_body(
+            d_param,
+            audio_bytes,
+            filename=filename,
+            mime_type=mime_type,
+        )
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": content_type,
+        }
+
+        t0 = time.perf_counter()
+        if self._http_client is not None:
+            resp = self._http_client.post(
+                self.endpoint_url,
+                content=body,
+                headers=headers,
+                timeout=self.timeout_sec,
+            )
+        else:
+            with httpx.Client(timeout=self.timeout_sec) as client:
+                resp = client.post(
+                    self.endpoint_url,
+                    content=body,
+                    headers=headers,
+                )
+        elapsed = time.perf_counter() - t0
+
+        if resp.status_code >= 400:
+            raise classify_amivoice_http_error(resp.status_code, resp.text)
+
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise ProviderApiError(
+                provider="amivoice",
+                message="AmiVoice 応答解析エラー",
+                detail="AmiVoice サーバーからの応答 JSON を解析できませんでした。",
+                error_code="INVALID_RESPONSE",
+                error_type="AmiVoiceDecodeError",
+                error_category="API_ERROR",
+                status_code=resp.status_code,
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise ProviderApiError(
+                provider="amivoice",
+                message="AmiVoice 応答形式エラー",
+                detail="AmiVoice サーバーから予期しない形式の応答が返却されました。",
+                error_code="INVALID_RESPONSE",
+                error_type="AmiVoiceFormatError",
+                error_category="API_ERROR",
+                status_code=resp.status_code,
+            )
+
+        err_code = str(data.get("code") or "").strip()
+        if err_code:
+            err_msg = PrivacySanitizingFilter.sanitize_text(str(data.get("message") or "").strip())
+            raise ProviderApiError(
+                provider="amivoice",
+                message=f"AmiVoice 音声認識エラー（code={err_code}）",
+                detail=(
+                    f"AmiVoice 音声認識処理でエラーが返却されました（code={err_code}）。\n"
+                    f"詳細: {err_msg or '詳細は AmiVoice の設定・音声形式をご確認ください。'}"
+                ),
+                error_code=f"AMIVOICE_{err_code}",
+                error_type="AmiVoiceRecognitionError",
+                error_category="API_ERROR",
+                status_code=resp.status_code,
+            )
+
+        parsed = format_amivoice_transcript(data, diarization_enabled=self.diarization_enabled)
+        return SttResult(
+            text=parsed.text,
+            raw_text=parsed.raw_text,
+            speakers=parsed.speakers,
+            labeled_token_count=parsed.labeled_token_count,
+            total_token_count=parsed.total_token_count,
+            engine=self.engine,
+            provider="amivoice",
+            elapsed_sec=elapsed,
+        )

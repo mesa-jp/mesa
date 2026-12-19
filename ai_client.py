@@ -10,11 +10,37 @@ from model_catalog import (
     is_temperature_unsupported_api_error,
     resolve_temperature_for_model,
 )
+from providers.amivoice_stt import (
+    AMIVOICE_NOLOG_URL,
+    DEFAULT_AMIVOICE_ENGINE,
+    AmiVoiceSttProvider,
+)
 from providers.base import SoapGenerationRequest, SoapProvider
-from providers.credentials import ProfileCredentialStore
+from providers.bedrock_llm import (
+    BEDROCK_ALLOWED_REGIONS,
+    DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_REGION,
+    BedrockLlmProvider,
+)
+from providers.credentials import CredentialSlot, ProfileCredentialStore
 from providers.gemini_provider import GeminiSoapProvider
+from providers.two_stage import TwoStageSoapProvider
 
 PROD_ALLOWED_REGIONS = ("asia-northeast1", "asia-northeast2")
+PROD_ALLOWED_BEDROCK_REGIONS = BEDROCK_ALLOWED_REGIONS
+
+
+def is_two_stage_profile(profile_obj) -> bool:
+    """プロファイルが 2 段階型（AmiVoice + Bedrock 等）かどうかを判定する。"""
+    if isinstance(profile_obj, dict):
+        return (
+            profile_obj.get("provider") == "amivoice_bedrock"
+            or profile_obj.get("auth_type") == "dual_api_key"
+        )
+    return (
+        getattr(profile_obj, "provider", None) == "amivoice_bedrock"
+        or getattr(profile_obj, "auth_type", None) == "dual_api_key"
+    )
 
 
 def is_adc_profile(profile_obj) -> bool:
@@ -298,26 +324,72 @@ DEFAULT_INFERENCE_TIMEOUT_MS: int = 300 * 1000  # 5分 (300,000 ms)
 
 
 class AIClient:
-    def __init__(self, profile: Profile, api_key: str = None, timeout_ms: int = DEFAULT_INFERENCE_TIMEOUT_MS):
+    def __init__(
+        self,
+        profile: Profile,
+        api_key: str = None,
+        timeout_ms: int = DEFAULT_INFERENCE_TIMEOUT_MS,
+        stt_api_key: str = None,
+        llm_api_key: str = None,
+    ):
         self.profile = profile
         self._override_api_key = api_key
+        self._override_stt_api_key = stt_api_key
+        self._override_llm_api_key = llm_api_key
         self._timeout_ms = timeout_ms
         self._provider: SoapProvider = self._build_provider()
 
     def _build_provider(self) -> SoapProvider:
         """Profile 設定に応じた SoapProvider 実装を生成する。"""
+        cred_store = ProfileCredentialStore(keyring_module=keyring)
+
         if self.profile.provider in ("google_ai_studio", "vertex_ai"):
             return GeminiSoapProvider(
                 self.profile,
                 api_key=self._override_api_key,
                 timeout_ms=self._timeout_ms,
-                credential_store=ProfileCredentialStore(keyring_module=keyring),
+                credential_store=cred_store,
                 adc_loader=lambda: _load_authorized_user_credentials(),
                 genai_client_factory=lambda **kw: genai.Client(**kw),
                 error_classifier=classify_gemini_api_error,
                 adc_exception_checker=is_adc_auth_exception,
                 adc_guidance_formatter=format_adc_reauth_guidance,
             )
+
+        if self.profile.provider == "amivoice_bedrock":
+            if self.profile.environment not in ("TEST", "PRODUCTION"):
+                raise ValueError(f"不明な環境設定です: {self.profile.environment}")
+            if self.profile.auth_type != "dual_api_key":
+                raise ValueError(
+                    f"{self.profile.environment}環境(AmiVoice + Amazon Bedrock)は dual_api_key 認証のみ許可されています。"
+                )
+
+            stt_key = cred_store.get_secret(
+                self.profile.credential_ref,
+                CredentialSlot.STT,
+                override=self._override_stt_api_key,
+            )
+            llm_key = cred_store.get_secret(
+                self.profile.credential_ref,
+                CredentialSlot.LLM,
+                override=self._override_llm_api_key,
+            )
+            timeout_sec = (self._timeout_ms / 1000.0) if self._timeout_ms else 300.0
+
+            stt_provider = AmiVoiceSttProvider(
+                api_key=stt_key or "",
+                engine=self.profile.stt_engine or DEFAULT_AMIVOICE_ENGINE,
+                diarization_enabled=self.profile.diarization_enabled,
+                endpoint_url=self.profile.stt_endpoint or AMIVOICE_NOLOG_URL,
+                timeout_sec=timeout_sec,
+            )
+            llm_provider = BedrockLlmProvider(
+                api_key=llm_key or "",
+                model_id=self.profile.llm_model or self.profile.model or DEFAULT_BEDROCK_MODEL,
+                region=self.profile.region or DEFAULT_BEDROCK_REGION,
+                timeout_sec=timeout_sec,
+            )
+            return TwoStageSoapProvider(self.profile, stt_provider, llm_provider)
 
         # 未対応プロバイダーに対しても既存の環境別エラーメッセージを忠実に維持
         if self.profile.environment == "TEST":

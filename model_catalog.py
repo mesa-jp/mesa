@@ -26,6 +26,10 @@ FALLBACK_PROVIDER_CANDIDATES: dict[str, list[str]] = {
         "gemini-3.5-flash",
         "gemini-3.8-flash",
     ],
+    "amivoice_bedrock": [
+        "jp.anthropic.claude-sonnet-4-6",
+        "jp.anthropic.claude-haiku-4-5-20251001-v1:0",
+    ],
 }
 
 FALLBACK_VERIFIED_MODELS_NOTE: str = (
@@ -52,6 +56,13 @@ def _validate_catalog_schema(data: object) -> bool:
     for prov_key in ("google_ai_studio", "vertex_ai"):
         cands = providers.get(prov_key)
         if not isinstance(cands, list) or not all(isinstance(m, str) and m.strip() for m in cands):
+            return False
+
+    # 拡張プロバイダー（amivoice_bedrock 等）が記載されている場合も型検証する（未記載の旧カタログも後方互換許容）
+    for extra_key, extra_cands in providers.items():
+        if extra_key in ("google_ai_studio", "vertex_ai"):
+            continue
+        if not isinstance(extra_cands, list) or not all(isinstance(m, str) and m.strip() for m in extra_cands):
             return False
 
     for model_key, entry in models.items():

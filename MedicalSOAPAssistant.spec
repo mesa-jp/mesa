@@ -30,6 +30,8 @@ a = Analysis(
         'providers.credentials',
         'providers.gemini_provider',
         'providers.two_stage',
+        'providers.amivoice_stt',
+        'providers.bedrock_llm',
     ],
     hookspath=[],
     hooksconfig={},

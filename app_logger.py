@@ -1,6 +1,7 @@
 import os
 import re
 import logging
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -11,8 +12,13 @@ class PrivacySanitizingFilter(logging.Filter):
     ログに混入してはならない機密情報（APIキー、トークン、タイムスタンプ付き音声ファイル名等）
     を最終防衛線として自動マスキングするフィルター。
     """
-    # 1. Bearer認証トークン (Bearer ya29... / Bearer AQ... / Bearer <token> 等を一体としてマスク)
-    _RE_BEARER = re.compile(r'(?i)\bbearer\s+[A-Za-z0-9-_]+(?:\.[A-Za-z0-9-_]+)*')
+    # 実行時に登録された秘密値（固有プレフィックスを持たない AmiVoice APIキー等の完全一致マスク用）
+    _SECRETS_LOCK = threading.Lock()
+    _REGISTERED_SECRETS: set[str] = set()
+    _MIN_REGISTERED_SECRET_LEN: int = 8
+
+    # 1. Bearer認証トークン (Google ya29/AQ、Amazon Bedrock ABSK...=、AmiVoice Bearer 等を一体としてマスク)
+    _RE_BEARER = re.compile(r'(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+')
     _RE_TOKEN = _RE_BEARER  # 後方互換性エイリアス
 
     # 2. 従来型Google APIキー: AIza...
@@ -24,22 +30,62 @@ class PrivacySanitizingFilter(logging.Filter):
     # 4. OAuthアクセストークン: ya29.... (Bearer表記なしで単独出現する場合も捕捉)
     _RE_YA29_TOKEN = re.compile(r'\bya29\.[0-9A-Za-z-_]+(?:\.[0-9A-Za-z-_]+)*')
 
-    # 5. タイムスタンプ付き音声ファイル名パターン (rec_YYYYMMDD_HHMMSS... / YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS...)
+    # 5. Amazon Bedrock APIキー (ABSK...) および AWS IAM アクセスキー ID (AKIA... / ASIA...)
+    _RE_BEDROCK_KEY = re.compile(r'\bABSK[A-Za-z0-9._~+/=-]+')
+    _RE_AWS_ACCESS_KEY = re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')
+
+    # 6. AmiVoice フォーム/クエリ形式の認証パラメータ (u=<token>)
+    _RE_AMIVOICE_U_PARAM = re.compile(r'(?i)(\bu=)[^\s&"\'}\]]+')
+
+    # 7. タイムスタンプ付き音声ファイル名パターン (rec_YYYYMMDD_HHMMSS... / YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS...)
     _RE_REC_FNAME = re.compile(r'[^\s\\/:*?"<>|]+\.(?:wav|ogg|mp3|m4a|flac|wma|aac)', re.IGNORECASE)
 
-    # 6. Windows User profile directory path
+    # 8. Windows User profile directory path
     _RE_USER_PATH = re.compile(r'(?i)[a-z]:[/\\]users[/\\][^/\\]+(?:[/\\]|$)')
+
+    @classmethod
+    def register_secret(cls, secret: str) -> None:
+        """実行時シークレットを完全一致マスク対象へ登録する（空・短すぎる文字列は無視）。"""
+        if not isinstance(secret, str):
+            return
+        cleaned = secret.strip()
+        if len(cleaned) < cls._MIN_REGISTERED_SECRET_LEN:
+            return
+        with cls._SECRETS_LOCK:
+            cls._REGISTERED_SECRETS.add(cleaned)
+
+    @classmethod
+    def unregister_secret(cls, secret: str) -> None:
+        if not isinstance(secret, str):
+            return
+        cleaned = secret.strip()
+        with cls._SECRETS_LOCK:
+            cls._REGISTERED_SECRETS.discard(cleaned)
+
+    @classmethod
+    def clear_registered_secrets(cls) -> None:
+        with cls._SECRETS_LOCK:
+            cls._REGISTERED_SECRETS.clear()
 
     @classmethod
     def sanitize_text(cls, text: str) -> str:
         if not isinstance(text, str):
             return text
+        # 0. 登録済みシークレットの完全一致置換（長い順に置換して部分一致漏れを防ぐ）
+        with cls._SECRETS_LOCK:
+            secrets_snapshot = sorted(cls._REGISTERED_SECRETS, key=len, reverse=True) if cls._REGISTERED_SECRETS else ()
+        for sec in secrets_snapshot:
+            if sec in text:
+                text = text.replace(sec, '***[MASKED]')
         # 1. Bearer トークンを先行置換（トークン本体と一体としてマスク）
         text = cls._RE_BEARER.sub('Bearer ***[MASKED]', text)
         # 2. 単独出現の API キーおよび各種トークンを置換
         text = cls._RE_API_KEY.sub('AIza***[MASKED]', text)
         text = cls._RE_AQ_KEY.sub('AQ***[MASKED]', text)
         text = cls._RE_YA29_TOKEN.sub('ya29***[MASKED]', text)
+        text = cls._RE_BEDROCK_KEY.sub('ABSK***[MASKED]', text)
+        text = cls._RE_AWS_ACCESS_KEY.sub('AWS***[MASKED]', text)
+        text = cls._RE_AMIVOICE_U_PARAM.sub(r'\1***[MASKED]', text)
         # 3. 音声ファイル名
         text = cls._RE_REC_FNAME.sub('[AUDIO_FILE]', text)
         # 4. ユーザープロファイルディレクトリパス

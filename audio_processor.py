@@ -37,7 +37,7 @@ from model_catalog import (
     resolve_temperature_for_model,
 )
 from opus_encoder import encode_wav_to_opus_safe
-from providers.base import SoapGenerationRequest
+from providers.base import ProviderApiError, SoapGenerationRequest
 from providers.gemini_provider import run_gemini_audio_inference
 from size_validator import (
     validate_audio_transmission_size,
@@ -624,6 +624,20 @@ class AudioProcessor:
                 "error_type": "TimeoutException",
                 "source_retained": os.path.exists(wav_filepath),
             }
+        except ProviderApiError as pe:
+            res_dict = {
+                "success": False,
+                "text": "",
+                "finish_reason": pe.error_code,
+                "message": pe.message,
+                "detail": pe.detail,
+                "error_code": pe.error_code,
+                "error_type": pe.error_type,
+                "source_retained": os.path.exists(wav_filepath),
+            }
+            if pe.status_code is not None:
+                res_dict["status_code"] = pe.status_code
+            return res_dict
         except errors.APIError as e:
             prof = getattr(self.ai_client, "profile", None)
             classified = classify_gemini_api_error(
