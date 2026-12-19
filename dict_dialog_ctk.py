@@ -122,7 +122,17 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             anchor="w",
             justify="left",
         )
-        lbl_privacy_warning.pack(fill="x", pady=(0, 6))
+        lbl_privacy_warning.pack(fill="x", pady=(0, 2))
+
+        lbl_stt_dict_note = ctk.CTkLabel(
+            container,
+            text="ℹ️ AmiVoice + Amazon Bedrock 利用時は、登録語句と読み方が音声認識時にも動的適用されます（ログ保存なし・サーバー非保存）。",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=10),
+            text_color="#455a64",
+            anchor="w",
+            justify="left",
+        )
+        lbl_stt_dict_note.pack(fill="x", pady=(0, 6))
 
         # 2. AIへの辞書指示プロンプト
         self.lbl_inst_title = ctk.CTkLabel(

@@ -150,18 +150,19 @@ class TestUnpackProfilesPayload(unittest.TestCase):
 
     def test_09_unsupported_version(self):
         """9. UNSUPPORTED_VERSION: 未対応バージョンが検知され、backup_path: None が返ること"""
-        v2_payload = b"MESA_DAT\x02FUTURE_VERSION_PAYLOAD"
+        v3_payload = b"MESA_DAT\x03FUTURE_VERSION_PAYLOAD"
 
         with patch("config_manager.dpapi_decrypt") as mock_decrypt:
-            data, status, details = unpack_and_verify_profiles_payload(v2_payload)
+            data, status, details = unpack_and_verify_profiles_payload(v3_payload)
             # 未対応バージョン時は DPAPI 復号を試みないこと
             mock_decrypt.assert_not_called()
 
         self.assertEqual(status, ProfilesStatus.UNSUPPORTED_VERSION)
         self.assertEqual(data, [])
-        self.assertEqual(details["version"], 2)
+        self.assertEqual(details["version"], 3)
         self.assertIsNone(details["backup_path"])
         self.assertIn("未対応のプロファイル設定バージョンです", details["error"])
+        self.assertIn("https://mesa-jp.github.io/", details["error"])
 
     def test_10_region_violation_returns_parsed_data(self):
         """10. REGION_VIOLATION: 国内外リージョン指定時、REGION_VIOLATION とパース済みデータが返ること"""

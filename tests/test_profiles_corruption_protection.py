@@ -545,9 +545,9 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
     # B01-21: 未対応バージョン判定 -> UNSUPPORTED_VERSION (退避コピーなし)
     # ------------------------------------------------------------------
     def test_b01_21_unsupported_version_detected(self):
-        v2_payload = b"MESA_DAT\x02SOME_FUTURE_VERSION_ENCRYPTED_DATA"
+        v3_payload = b"MESA_DAT\x03SOME_FUTURE_VERSION_ENCRYPTED_DATA"
         with open(self.profiles_path, "wb") as f:
-            f.write(v2_payload)
+            f.write(v3_payload)
 
         cm = ConfigManager()
         data, status, details = cm.load_profiles_with_status()
@@ -555,7 +555,8 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
         self.assertEqual(status, ProfilesStatus.UNSUPPORTED_VERSION)
         self.assertEqual(data, [])
         self.assertIn("未対応のプロファイル設定バージョン", details.get("error", ""))
-        self.assertEqual(details.get("version"), 2)
+        self.assertIn("https://mesa-jp.github.io/", details.get("error", ""))
+        self.assertEqual(details.get("version"), 3)
         # 不要な退避コピーは作成しない（重複防止・原本保全）
         self.assertIsNone(details.get("backup_path"))
         self.assertFalse(cm.is_profiles_save_permitted())
@@ -564,9 +565,9 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
     # B01-22: 未対応バージョン時 -> DPAPI復号が呼び出されないこと
     # ------------------------------------------------------------------
     def test_b01_22_unsupported_version_no_dpapi_decrypt(self):
-        v2_payload = b"MESA_DAT\x02FUTURE_DATA"
+        v3_payload = b"MESA_DAT\x03FUTURE_DATA"
         with open(self.profiles_path, "wb") as f:
-            f.write(v2_payload)
+            f.write(v3_payload)
 
         cm = ConfigManager()
         with patch("config_manager.dpapi_decrypt") as mock_decrypt:
@@ -577,10 +578,10 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
     # B01-23: 未対応バージョン時 -> 原本のSHA-256が変わらないこと
     # ------------------------------------------------------------------
     def test_b01_23_unsupported_version_original_unmodified(self):
-        v2_payload = b"MESA_DAT\x02ORIGINAL_FUTURE_PROFILES_BLOB"
+        v3_payload = b"MESA_DAT\x03ORIGINAL_FUTURE_PROFILES_BLOB"
         with open(self.profiles_path, "wb") as f:
-            f.write(v2_payload)
-        original_hash = hashlib.sha256(v2_payload).hexdigest()
+            f.write(v3_payload)
+        original_hash = hashlib.sha256(v3_payload).hexdigest()
 
         cm = ConfigManager()
         cm.load_profiles_with_status()
@@ -588,15 +589,15 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
         with open(self.profiles_path, "rb") as f:
             current_bytes = f.read()
         self.assertEqual(hashlib.sha256(current_bytes).hexdigest(), original_hash)
-        self.assertEqual(current_bytes, v2_payload)
+        self.assertEqual(current_bytes, v3_payload)
 
     # ------------------------------------------------------------------
     # B01-24: 未対応バージョン時 -> 通常保存拒絶 (Fail-Closed)
     # ------------------------------------------------------------------
     def test_b01_24_unsupported_version_save_rejected(self):
-        v2_payload = b"MESA_DAT\x02FUTURE_DATA"
+        v3_payload = b"MESA_DAT\x03FUTURE_DATA"
         with open(self.profiles_path, "wb") as f:
-            f.write(v2_payload)
+            f.write(v3_payload)
 
         cm = ConfigManager()
         cm.load_profiles_with_status()
@@ -611,9 +612,9 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
     def test_b01_25_unsupported_version_dialog_notification(self):
         from profile_dialog_ctk import ProfileSettingsDialog
 
-        v2_payload = b"MESA_DAT\x02FUTURE_DATA"
+        v3_payload = b"MESA_DAT\x03FUTURE_DATA"
         with open(self.profiles_path, "wb") as f:
-            f.write(v2_payload)
+            f.write(v3_payload)
 
         cm = ConfigManager()
         dialog = ProfileSettingsDialog.__new__(ProfileSettingsDialog)
@@ -628,6 +629,7 @@ class TestProfilesCorruptionProtection(unittest.TestCase):
             err_body = mock_err.call_args[0][1]
             self.assertIn("未対応バージョン検知", err_title)
             self.assertIn("最新版のMeSA", err_body)
+            self.assertIn("https://mesa-jp.github.io/", err_body)
 
 
 if __name__ == "__main__":

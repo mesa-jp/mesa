@@ -221,9 +221,9 @@ class TestProfilesRecreation(unittest.TestCase):
 
     def test_b01r_07_unsupported_version_prohibits_recreation(self):
         """7. UNSUPPORTED_VERSION検知時は新規作成が禁止され、旧版による上書きが完全に遮断されること"""
-        # バージョン2（未対応）
+        # バージョン3（未対応）
         with open(self.profiles_path, "wb") as f:
-            f.write(b"MESA_DAT\x02" + b"FUTURE_VERSION_PAYLOAD")
+            f.write(b"MESA_DAT\x03" + b"FUTURE_VERSION_PAYLOAD")
 
         data, status, _ = self.cm.load_profiles_with_status()
         self.assertEqual(status, ProfilesStatus.UNSUPPORTED_VERSION)
@@ -284,7 +284,7 @@ class TestProfilesRecreation(unittest.TestCase):
         with open(self.profiles_path, "rb") as f:
             raw = f.read()
 
-        self.assertTrue(raw.startswith(b"MESA_DAT\x01"))
+        self.assertTrue(raw.startswith(DPAPI_HEADER))
         ciphertext = raw[9:]
         decrypted = dpapi_decrypt(ciphertext)
         loaded = json.loads(decrypted.decode("utf-8"))

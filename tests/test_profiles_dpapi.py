@@ -80,7 +80,7 @@ class TestProfilesDpapi(unittest.TestCase):
 
         # 1. 9-byte header verification
         self.assertEqual(len(DPAPI_HEADER), 9)
-        self.assertEqual(DPAPI_HEADER, b"MESA_DAT\x01")
+        self.assertEqual(DPAPI_HEADER, b"MESA_DAT\x02")
         self.assertTrue(raw_bytes.startswith(DPAPI_HEADER))
 
         # 2. Plaintext privacy check: API key / secret fields must not be plain text on disk

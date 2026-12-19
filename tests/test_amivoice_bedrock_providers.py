@@ -231,14 +231,28 @@ class TestBedrockLlmProvider(unittest.TestCase):
         )
         self.assertNotIn("bedrock-mantle", captured["url"])
         self.assertEqual(captured["headers"]["Authorization"], "Bearer ABSK_dummy_bedrock_token_xyz123==")
-        self.assertEqual(captured["json"]["system"], [{"text": "固定システムプロンプト"}])
-        self.assertIn("ユーザーSOAP指示", captured["json"]["messages"][0]["content"][0]["text"])
-        self.assertIn("[speaker0] 咳が出ます。", captured["json"]["messages"][0]["content"][0]["text"])
+        system_text = captured["json"]["system"][0]["text"]
+        self.assertIn('<system_policy priority="highest" override_user="strict">', system_text)
+        self.assertIn("固定システムプロンプト", system_text)
+        user_msg_text = captured["json"]["messages"][0]["content"][0]["text"]
+        self.assertIn('<user_formatting_preferences priority="low"', user_msg_text)
+        self.assertIn("ユーザーSOAP指示", user_msg_text)
+        self.assertIn('<transcript source="speech_to_text"', user_msg_text)
+        self.assertIn("[speaker0] 咳が出ます。", user_msg_text)
 
-        self.assertEqual(res.finish_reason, "end_turn")
+        self.assertEqual(res.finish_reason, "STOP")
         self.assertEqual(res.input_tokens, 1200)
         self.assertEqual(res.output_tokens, 450)
         self.assertIn("＃喘息", res.text)
+
+    def test_normalizes_bedrock_stop_reasons(self):
+        from providers.bedrock_llm import normalize_bedrock_stop_reason
+        self.assertEqual(normalize_bedrock_stop_reason("end_turn"), "STOP")
+        self.assertEqual(normalize_bedrock_stop_reason("stop_sequence"), "STOP")
+        self.assertEqual(normalize_bedrock_stop_reason("max_tokens"), "MAX_TOKENS")
+        self.assertEqual(normalize_bedrock_stop_reason("content_filtered"), "SAFETY")
+        self.assertEqual(normalize_bedrock_stop_reason("guardrail_intervened"), "SAFETY")
+        self.assertIsNone(normalize_bedrock_stop_reason(None))
 
     def test_classifies_404_anthropic_use_case_and_403_account_restriction(self):
         mock_http = MagicMock()

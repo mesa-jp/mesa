@@ -61,9 +61,11 @@ def get_default_model_for_env(environment: str) -> str:
 
 DPAPI_MAGIC = b"MESA_DAT"
 DPAPI_MAGIC_LEN = 8
-CURRENT_PROFILES_VERSION = 1
-DPAPI_HEADER = b"MESA_DAT\x01"
+CURRENT_PROFILES_VERSION = 2
+SUPPORTED_PROFILES_VERSIONS = (1, 2)
+DPAPI_HEADER = b"MESA_DAT\x02"
 DPAPI_HEADER_LEN = 9
+MESA_OFFICIAL_HOMEPAGE_URL = "https://mesa-jp.github.io/"
 
 if sys.platform == "win32":
     class DATA_BLOB(ctypes.Structure):
@@ -160,9 +162,13 @@ def unpack_and_verify_profiles_payload(raw_bytes: bytes) -> tuple[list[dict], st
         return [], ProfilesStatus.CORRUPT, {"error": "DPAPI マジックヘッダ不正または破損"}
 
     version_byte = raw_bytes[DPAPI_MAGIC_LEN]
-    if version_byte != CURRENT_PROFILES_VERSION:
+    if version_byte not in SUPPORTED_PROFILES_VERSIONS:
         return [], ProfilesStatus.UNSUPPORTED_VERSION, {
-            "error": f"未対応のプロファイル設定バージョンです (検出値: {version_byte}, 対応バージョン: {CURRENT_PROFILES_VERSION})。最新版のMeSAをご利用ください。",
+            "error": (
+                f"未対応のプロファイル設定バージョンです "
+                f"(検出値: {version_byte}, 対応バージョン: 1〜{CURRENT_PROFILES_VERSION})。"
+                f"最新版のMeSAをご利用ください（公式HP: {MESA_OFFICIAL_HOMEPAGE_URL}）。"
+            ),
             "version": version_byte,
             "backup_path": None,
         }
@@ -196,13 +202,22 @@ def unpack_and_verify_profiles_payload(raw_bytes: bytes) -> tuple[list[dict], st
     for p in data:
         env = p.get("environment")
         if env == "PRODUCTION":
+            prov = p.get("provider", "vertex_ai")
             reg = p.get("region")
-            if reg not in ("asia-northeast1", "asia-northeast2"):
-                invalid_entries.append({
-                    "id": p.get("id"),
-                    "name": p.get("name", "名称未設定"),
-                    "region": reg,
-                })
+            if prov == "amivoice_bedrock":
+                if reg != "ap-northeast-1":
+                    invalid_entries.append({
+                        "id": p.get("id"),
+                        "name": p.get("name", "名称未設定"),
+                        "region": reg,
+                    })
+            else:
+                if reg not in ("asia-northeast1", "asia-northeast2"):
+                    invalid_entries.append({
+                        "id": p.get("id"),
+                        "name": p.get("name", "名称未設定"),
+                        "region": reg,
+                    })
 
     if invalid_entries:
         names_and_regions = ", ".join(f"「{e['name']}」(指定値={e['region']})" for e in invalid_entries)
@@ -587,11 +602,23 @@ class ConfigManager:
             raise ValueError("プロファイルは辞書形式である必要があります。")
         env = p.get("environment")
         if env == "PRODUCTION":
+            prov = p.get("provider", "vertex_ai")
             reg = p.get("region")
-            if reg not in ("asia-northeast1", "asia-northeast2"):
-                raise ValueError(
-                    f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています。指定値: {reg}"
-                )
+            if prov == "amivoice_bedrock":
+                if reg != "ap-northeast-1":
+                    raise ValueError(
+                        f"PRODUCTION環境の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。指定値: {reg}"
+                    )
+                model = str(p.get("model") or "").strip()
+                if model and not model.startswith("jp."):
+                    raise ValueError(
+                        f"PRODUCTION環境の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。指定値: {model}"
+                    )
+            else:
+                if reg not in ("asia-northeast1", "asia-northeast2"):
+                    raise ValueError(
+                        f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています。指定値: {reg}"
+                    )
 
     def _quarantine_profiles(self, raw_bytes: bytes, status: str) -> str | None:
         """
