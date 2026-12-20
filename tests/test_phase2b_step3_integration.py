@@ -12,6 +12,7 @@ import app_paths
 import config_manager
 import hotkey_manager
 import main as mesa_main
+import mini_gui_window_ctk as minigui
 import other_settings_dialog_ctk as other_dlg
 
 
@@ -84,36 +85,50 @@ class TestPhase2BStep3Integration(unittest.TestCase):
             {"hotkey_record_enabled": True, "hotkey_minigui_enabled": True}
         )
 
-        # Enter miniGUI
-        self.app._enter_mini_gui()
-        self.assertIsNotNone(self.app.mini_gui)
-        self.app._last_prod_count = 2
-        self.app._last_test_count = 4
-        self.app.current_env = "PRODUCTION"
-        self.app._sync_mini_gui()
-        self.assertEqual(
-            self.app.mini_gui._lbl_counts.cget("text"),
-            "本番 2件 / テスト 4件",
-        )
+        # Enter miniGUI quietly (prevent test window from popping to foreground)
+        with (
+            patch.object(minigui.MiniGuiWindow, "attributes") as mock_attrs,
+            patch.object(minigui.MiniGuiWindow, "lift"),
+            patch.object(self.app, "deiconify") as mock_deiconify,
+            patch.object(self.app, "lift") as mock_lift,
+            patch.object(self.app, "focus_force") as mock_focus,
+        ):
+            self.app._enter_mini_gui()
+            self.assertIsNotNone(self.app.mini_gui)
+            self.app.mini_gui.withdraw()
+            mock_attrs.assert_any_call("-topmost", True)
 
-        # Simulate OtherSettingsDialog saving horizontal layout + topmost off
-        self.app._on_other_settings_saved(
-            {
-                "hotkey_record_enabled": False,
-                "hotkey_minigui_enabled": True,
-                "minigui_topmost": False,
-                "minigui_layout": "horizontal",
-            }
-        )
-        self.assertEqual(self.app.mini_gui.layout_mode, "horizontal")
-        self.assertFalse(self.app.mini_gui.is_topmost)
-        self.assertFalse(
-            self.app.hotkey_manager.last_results[hotkey_manager.ACTION_RECORD_TOGGLE].registered
-        )
+            self.app._last_prod_count = 2
+            self.app._last_test_count = 4
+            self.app.current_env = "PRODUCTION"
+            self.app._sync_mini_gui()
+            self.assertEqual(
+                self.app.mini_gui._lbl_counts.cget("text"),
+                "本番 2件 / テスト 4件",
+            )
 
-        # Restore via toggle
-        self.app._toggle_mini_gui()
-        self.assertIsNone(self.app.mini_gui)
+            # Simulate OtherSettingsDialog saving horizontal layout + topmost off
+            self.app._on_other_settings_saved(
+                {
+                    "hotkey_record_enabled": False,
+                    "hotkey_minigui_enabled": True,
+                    "minigui_topmost": False,
+                    "minigui_layout": "horizontal",
+                }
+            )
+            self.assertEqual(self.app.mini_gui.layout_mode, "horizontal")
+            self.assertFalse(self.app.mini_gui.is_topmost)
+            mock_attrs.assert_any_call("-topmost", False)
+            self.assertFalse(
+                self.app.hotkey_manager.last_results[hotkey_manager.ACTION_RECORD_TOGGLE].registered
+            )
+
+            # Restore via toggle (verified via mocks without flashing main window)
+            self.app._toggle_mini_gui()
+            self.assertIsNone(self.app.mini_gui)
+            mock_deiconify.assert_called_once()
+            mock_lift.assert_called_once()
+            mock_focus.assert_called_once()
 
     def test_other_settings_dialog_save_and_copy_email_no_mailto(self) -> None:
         saved_holder: list[dict] = []

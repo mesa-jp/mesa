@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import unittest
 
+from unittest.mock import patch
+
 import customtkinter as ctk
 
 import mini_gui_window_ctk as minigui
@@ -74,58 +76,64 @@ class TestMiniGuiWindowWidget(unittest.TestCase):
             pass
 
     def test_vertical_horizontal_switch_state_updates_and_close_restores(self) -> None:
-        win = minigui.MiniGuiWindow(
-            self.root,
-            on_start_record=lambda: self.events.append("start"),
-            on_stop_record=lambda: self.events.append("stop"),
-            on_restore=lambda: self.events.append("restore"),
-            on_position_change=lambda x, y: self.positions.append((x, y)),
-            layout="vertical",
-            topmost=True,
-            initial_pos={"x": 100, "y": 100},
-        )
-        win.withdraw()
+        with (
+            patch.object(minigui.MiniGuiWindow, "attributes") as mock_attrs,
+            patch.object(minigui.MiniGuiWindow, "lift"),
+        ):
+            win = minigui.MiniGuiWindow(
+                self.root,
+                on_start_record=lambda: self.events.append("start"),
+                on_stop_record=lambda: self.events.append("stop"),
+                on_restore=lambda: self.events.append("restore"),
+                on_position_change=lambda x, y: self.positions.append((x, y)),
+                layout="vertical",
+                topmost=True,
+                initial_pos={"x": 100, "y": 100},
+            )
+            win.withdraw()
 
-        self.assertEqual(win.layout_mode, "vertical")
-        self.assertTrue(win.is_topmost)
+            self.assertEqual(win.layout_mode, "vertical")
+            self.assertTrue(win.is_topmost)
+            mock_attrs.assert_any_call("-topmost", True)
 
-        win.update_state(
-            environment="PRODUCTION",
-            prod_count=3,
-            test_count=5,
-            is_recording=True,
-            elapsed_text="02:15",
-            volume_level=0.65,
-            warning_state="normal",
-        )
-        self.assertIn("本番", win._lbl_env.cget("text"))
-        self.assertIn("REC", win._lbl_env.cget("text"))
-        self.assertEqual(win._lbl_counts.cget("text"), "本番 3件 / テスト 5件")
-        self.assertEqual(win._lbl_timer.cget("text"), "02:15")
-        self.assertEqual(win._btn_start.cget("state"), "disabled")
-        self.assertEqual(win._btn_stop.cget("state"), "normal")
+            win.update_state(
+                environment="PRODUCTION",
+                prod_count=3,
+                test_count=5,
+                is_recording=True,
+                elapsed_text="02:15",
+                volume_level=0.65,
+                warning_state="normal",
+            )
+            self.assertIn("本番", win._lbl_env.cget("text"))
+            self.assertIn("REC", win._lbl_env.cget("text"))
+            self.assertEqual(win._lbl_counts.cget("text"), "本番 3件 / テスト 5件")
+            self.assertEqual(win._lbl_timer.cget("text"), "02:15")
+            self.assertEqual(win._btn_start.cget("state"), "disabled")
+            self.assertEqual(win._btn_stop.cget("state"), "normal")
 
-        # Live switch to horizontal layout preserves state
-        win.set_layout("horizontal")
-        self.assertEqual(win.layout_mode, "horizontal")
-        self.assertEqual(win._lbl_counts.cget("text"), "本3/テ5")
-        self.assertEqual(win._lbl_timer.cget("text"), "02:15")
-        self.assertEqual(win._btn_stop.cget("state"), "normal")
+            # Live switch to horizontal layout preserves state
+            win.set_layout("horizontal")
+            self.assertEqual(win.layout_mode, "horizontal")
+            self.assertEqual(win._lbl_counts.cget("text"), "本3/テ5")
+            self.assertEqual(win._lbl_timer.cget("text"), "02:15")
+            self.assertEqual(win._btn_stop.cget("state"), "normal")
 
-        # Stopping recording does NOT trigger restore automatically
-        win._handle_stop_click()
-        self.assertEqual(self.events, ["stop"])
+            # Stopping recording does NOT trigger restore automatically
+            win._handle_stop_click()
+            self.assertEqual(self.events, ["stop"])
 
-        # Topmost toggle works
-        win.set_topmost(False)
-        self.assertFalse(win.is_topmost)
+            # Topmost toggle works
+            win.set_topmost(False)
+            self.assertFalse(win.is_topmost)
+            mock_attrs.assert_any_call("-topmost", False)
 
-        # Clicking close (X) triggers restore callback, not app quit
-        win._handle_restore_click()
-        self.assertEqual(self.events, ["stop", "restore"])
-        self.assertTrue(len(self.positions) >= 1)
+            # Clicking close (X) triggers restore callback, not app quit
+            win._handle_restore_click()
+            self.assertEqual(self.events, ["stop", "restore"])
+            self.assertTrue(len(self.positions) >= 1)
 
-        win.close()
+            win.close()
 
 
 if __name__ == "__main__":
