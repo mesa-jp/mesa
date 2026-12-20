@@ -5390,6 +5390,10 @@ class MeSAPrototypeApp(ctk.CTk):
                     "MODEL_NOT_AVAILABLE_FOR_ACCOUNT", "ZDR_RETENTION_CONFLICT",
                     "HTTP_400", "CONTEXT_LENGTH_EXCEEDED",
                     "AMIVOICE_ERROR", "AMIVOICE_CONFIG_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
+                    "INVALID_ENVIRONMENT", "VALIDATOR_MISSING", "INVALID_VALIDATOR",
+                    "VALIDATION_EXCEPTION", "INVALID_VALIDATION_RESULT", "UNKNOWN_STATUS",
+                    "INVALID_DETAILS", "PERMISSION_CHECK_EXCEPTION", "PROVENANCE_REJECTED",
+                    "INVALID_PCM_PAYLOAD", "PCM_PAYLOAD_MISSING", "COMPRESSION_DENIED",
                 }
                 ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError", "ProviderApiError"}
 

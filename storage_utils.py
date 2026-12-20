@@ -22,13 +22,34 @@ MeSA Storage Utils モジュール (v5.1 確定仕様準拠)
 
 import os
 import json
+import stat
+import time
 import uuid
 import shutil
 import logging
 import threading
 from typing import Any, Callable, IO
 
-logger = logging.getLogger("MedicalSOAPAssistant.storage_utils")
+
+def _get_logger() -> logging.Logger:
+    try:
+        from app_paths import get_keyring_service_name
+        service_name = get_keyring_service_name()
+    except Exception:
+        service_name = "MedicalSOAPAssistant"
+    return logging.getLogger(f"{service_name}.storage_utils")
+
+
+def _sanitize_log_text(text: str) -> str:
+    try:
+        from app_logger import PrivacySanitizingFilter
+        return PrivacySanitizingFilter.sanitize_text(text)
+    except Exception:
+        return text
+
+
+logger = _get_logger()
+_REPLACE_RETRY_DELAYS = (0.03, 0.05, 0.07, 0.10)
 
 _LOCK_REGISTRY: dict[str, threading.RLock] = {}
 _REGISTRY_LOCK = threading.Lock()
@@ -87,20 +108,35 @@ def _atomic_write_file_internal(
                 try:
                     shutil.copymode(abs_path, tmp_path)
                 except Exception as ce:
-                    logger.debug(f"copymode failed for {tmp_path} -> {abs_path}: {ce}")
+                    _get_logger().debug(
+                        f"copymode failed for {_sanitize_log_text(tmp_path)} -> {_sanitize_log_text(abs_path)}: {_sanitize_log_text(str(ce))}"
+                    )
 
-            # 5. アトミック置換
-            os.replace(tmp_path, abs_path)
+            # 5. アトミック置換（Windows Defender 等の一時ロックに対する短時間リトライ付き）
+            for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
+                try:
+                    os.replace(tmp_path, abs_path)
+                    break
+                except OSError as rep_err:
+                    is_retryable = isinstance(rep_err, PermissionError) or getattr(rep_err, "winerror", None) in (5, 32)
+                    if is_retryable and attempt < len(_REPLACE_RETRY_DELAYS):
+                        time.sleep(_REPLACE_RETRY_DELAYS[attempt])
+                        continue
+                    raise
             success = True
 
         finally:
             if not success and os.path.exists(tmp_path):
                 try:
                     os.remove(tmp_path)
-                except Exception as rm_err:
-                    logger.warning(
-                        f"一時ファイル({tmp_path})の後始末に失敗しました: {rm_err}"
-                    )
+                except OSError:
+                    try:
+                        os.chmod(tmp_path, stat.S_IWRITE)
+                        os.remove(tmp_path)
+                    except Exception as rm_err:
+                        _get_logger().warning(
+                            f"一時ファイル({_sanitize_log_text(tmp_path)})の後始末に失敗しました: {_sanitize_log_text(str(rm_err))}"
+                        )
 
 
 def atomic_write_bytes(filepath: str, data: bytes, make_dirs: bool = True) -> None:
@@ -151,7 +187,7 @@ def atomic_write_json(
     JSON データをアトミックに保存。
     """
     def _json_writer(f: IO) -> None:
-        json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii)
+        json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, allow_nan=False)
 
     _atomic_write_file_internal(
         filepath=filepath,

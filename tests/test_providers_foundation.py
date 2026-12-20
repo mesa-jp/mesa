@@ -303,15 +303,10 @@ class TestTwoStageSoapProvider(unittest.TestCase):
         self.assertNotIn("Amazon Bedrock", conn["detail"])
 
     def test_prompt_adaptation_adds_speaker_rule_and_converts_real_system_prompt(self):
-        from pathlib import Path
-        import re
+        from audio_processor import DEFAULT_SYSTEM_INSTRUCTION
         from providers.two_stage import adapt_system_instruction_for_transcript
 
-        ap_src = (Path(__file__).resolve().parent.parent / "audio_processor.py").read_text(encoding="utf-8")
-        m = re.search(r"system_instruction = \((.*?)\n            \)", ap_src, re.DOTALL)
-        self.assertIsNotNone(m)
-        real_sys = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))).encode("utf-8").decode("unicode_escape").encode("latin1").decode("utf-8")
-        adapted = adapt_system_instruction_for_transcript(real_sys)
+        adapted = adapt_system_instruction_for_transcript(DEFAULT_SYSTEM_INSTRUCTION)
 
         self.assertIn("[speaker0]", adapted)
         self.assertIn("仮ラベル文字列自体は SOAP 下書きへ絶対に出力しないでください", adapted)
