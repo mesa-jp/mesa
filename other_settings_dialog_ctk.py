@@ -90,7 +90,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self._on_backup_imported = on_backup_imported
 
         self.title("その他設定・情報")
-        self.geometry("560x600")
+        self.geometry("620x540")
         self.resizable(False, False)
         self.configure(fg_color="#f5f6f8")
         self.transient(parent)
@@ -127,7 +127,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
-    def _make_card(self, parent, title: str) -> ctk.CTkFrame:
+    def _make_card(self, parent, title: str, *, header_note: str = "") -> ctk.CTkFrame:
         card = ctk.CTkFrame(
             parent,
             fg_color="#ffffff",
@@ -135,25 +135,65 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             border_width=1,
             corner_radius=6,
         )
-        card.pack(fill="x", padx=14, pady=(0, 10))
+        card.pack(fill="x", padx=14, pady=(0, 8))
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.pack(fill="x", padx=12, pady=(8, 4))
         ctk.CTkLabel(
-            card,
+            header,
             text=title,
             font=_app_font(size=13, weight="bold"),
             text_color="#1f2937",
             anchor="w",
-        ).pack(fill="x", padx=12, pady=(10, 4))
+        ).pack(side="left")
+        if header_note:
+            ctk.CTkLabel(
+                header,
+                text=header_note,
+                font=_app_font(size=11),
+                text_color="#6b7280",
+                anchor="e",
+            ).pack(side="right")
         return card
 
     def _build_ui(self) -> None:
+        # Reserve bottom action bar first so Save/Cancel are never clipped
+        bottom = ctk.CTkFrame(self, fg_color="transparent")
+        bottom.pack(side="bottom", fill="x", padx=14, pady=(4, 12))
+
+        ctk.CTkButton(
+            bottom,
+            text="保存して閉じる",
+            height=34,
+            width=138,
+            fg_color="#1d4ed8",
+            hover_color="#1e40af",
+            text_color="#ffffff",
+            font=_app_font(size=12, weight="bold"),
+            command=self._on_save_and_close,
+        ).pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(
+            bottom,
+            text="キャンセル",
+            height=34,
+            width=110,
+            fg_color="#fafafa",
+            hover_color="#e5e7eb",
+            text_color="#374151",
+            border_color="#9ca3af",
+            border_width=1,
+            font=_app_font(size=12),
+            command=self.destroy,
+        ).pack(side="right")
+
         wrapper = ctk.CTkFrame(self, fg_color="transparent")
-        wrapper.pack(fill="both", expand=True, pady=(12, 8))
+        wrapper.pack(side="top", fill="both", expand=True, pady=(10, 4))
 
         # 1. Global hotkeys
         card_hk = self._make_card(wrapper, "グローバルショートカット")
 
         row_r = ctk.CTkFrame(card_hk, fg_color="transparent")
-        row_r.pack(fill="x", padx=12, pady=3)
+        row_r.pack(fill="x", padx=12, pady=2)
         self.chk_hk_record = ctk.CTkCheckBox(
             row_r,
             text="録音開始／終了（Ctrl + Alt + R）を有効にする",
@@ -166,16 +206,16 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             self._hotkey_results.get(ACTION_RECORD_TOGGLE), self.var_hk_record.get()
         )
         self.lbl_hk_record_status = ctk.CTkLabel(
-            card_hk,
-            text=f"    現在状態: {r_txt}",
+            row_r,
+            text=f"現在状態: {r_txt}",
             font=_app_font(size=11),
             text_color=r_col,
-            anchor="w",
+            anchor="e",
         )
-        self.lbl_hk_record_status.pack(fill="x", padx=16, pady=(0, 4))
+        self.lbl_hk_record_status.pack(side="right", padx=(8, 0))
 
         row_m = ctk.CTkFrame(card_hk, fg_color="transparent")
-        row_m.pack(fill="x", padx=12, pady=3)
+        row_m.pack(fill="x", padx=12, pady=2)
         self.chk_hk_minigui = ctk.CTkCheckBox(
             row_m,
             text="miniGUI 切替（Ctrl + Alt + M）を有効にする",
@@ -188,13 +228,13 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             self._hotkey_results.get(ACTION_MINIGUI_TOGGLE), self.var_hk_minigui.get()
         )
         self.lbl_hk_minigui_status = ctk.CTkLabel(
-            card_hk,
-            text=f"    現在状態: {m_txt}",
+            row_m,
+            text=f"現在状態: {m_txt}",
             font=_app_font(size=11),
             text_color=m_col,
-            anchor="w",
+            anchor="e",
         )
-        self.lbl_hk_minigui_status.pack(fill="x", padx=16, pady=(0, 4))
+        self.lbl_hk_minigui_status.pack(side="right", padx=(8, 0))
 
         ctk.CTkLabel(
             card_hk,
@@ -202,10 +242,14 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             font=_app_font(size=11),
             text_color="#6b7280",
             anchor="w",
-        ).pack(fill="x", padx=12, pady=(0, 10))
+        ).pack(fill="x", padx=12, pady=(2, 8))
 
         # 2. miniGUI display preferences
-        card_mini = self._make_card(wrapper, "miniGUI 表示")
+        card_mini = self._make_card(
+            wrapper,
+            "miniGUI 表示",
+            header_note="※ 録音停止時も自動復帰なし（「↗ 戻す」または × で復帰）",
+        )
 
         self.chk_topmost = ctk.CTkCheckBox(
             card_mini,
@@ -214,10 +258,10 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             font=_app_font(size=12),
             text_color="#212121",
         )
-        self.chk_topmost.pack(anchor="w", padx=12, pady=(2, 6))
+        self.chk_topmost.pack(anchor="w", padx=12, pady=(2, 5))
 
         layout_row = ctk.CTkFrame(card_mini, fg_color="transparent")
-        layout_row.pack(fill="x", padx=12, pady=(0, 6))
+        layout_row.pack(fill="x", padx=12, pady=(0, 9))
         ctk.CTkLabel(
             layout_row,
             text="レイアウト:",
@@ -243,32 +287,24 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         )
         self.rb_horizontal.pack(side="left")
 
-        ctk.CTkLabel(
-            card_mini,
-            text="※ 録音停止時も自動で通常画面には戻りません（「↗ 戻す」または × ボタンで復帰）。",
-            font=_app_font(size=11),
-            text_color="#6b7280",
-            anchor="w",
-        ).pack(fill="x", padx=12, pady=(0, 10))
-
-        # 3. Settings backup (API-key-free)
-        card_backup = self._make_card(wrapper, "設定のエクスポート／インポート（API キー除外）")
+        # 3. Settings backup (no duplicate API-key-free label in title)
+        card_backup = self._make_card(wrapper, "設定のエクスポート／インポート")
         ctk.CTkLabel(
             card_backup,
-            text="対象: ユーザープロンプト・補助辞書・一般設定（API キー・プロファイル・録音データ・同意履歴は除外）",
+            text="対象: プロンプト・補助辞書・一般設定（API キー・プロファイル・録音データ・同意履歴は除外）",
             font=_app_font(size=11),
             text_color="#4b5563",
-            wraplength=500,
+            wraplength=564,
             justify="left",
             anchor="w",
-        ).pack(fill="x", padx=12, pady=(0, 8))
+        ).pack(fill="x", padx=12, pady=(0, 6))
 
         btn_backup_row = ctk.CTkFrame(card_backup, fg_color="transparent")
-        btn_backup_row.pack(fill="x", padx=12, pady=(0, 10))
+        btn_backup_row.pack(fill="x", padx=12, pady=(0, 9))
         self.btn_export = ctk.CTkButton(
             btn_backup_row,
             text="設定をエクスポート...",
-            height=32,
+            height=30,
             fg_color="#fafafa",
             hover_color="#e5e7eb",
             text_color="#212121",
@@ -281,7 +317,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.btn_import = ctk.CTkButton(
             btn_backup_row,
             text="設定をインポート...",
-            height=32,
+            height=30,
             fg_color="#fafafa",
             hover_color="#e5e7eb",
             text_color="#212121",
@@ -295,7 +331,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         # 4. Support & Info
         card_info = self._make_card(wrapper, "サポート・情報")
         link_row = ctk.CTkFrame(card_info, fg_color="transparent")
-        link_row.pack(fill="x", padx=12, pady=(2, 8))
+        link_row.pack(fill="x", padx=12, pady=(1, 6))
 
         for label, cmd in (
             ("ログフォルダを開く", self._on_open_logs_folder),
@@ -305,7 +341,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             ctk.CTkButton(
                 link_row,
                 text=label,
-                height=30,
+                height=28,
                 fg_color="#f3f4f6",
                 hover_color="#e5e7eb",
                 text_color="#1f2937",
@@ -344,37 +380,16 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             font=_app_font(size=11),
             text_color="#6b7280",
             anchor="w",
-        ).pack(fill="x", padx=12, pady=(0, 10))
+        ).pack(fill="x", padx=12, pady=(0, 8))
 
-        # Bottom action buttons
-        bottom = ctk.CTkFrame(self, fg_color="transparent")
-        bottom.pack(fill="x", padx=14, pady=(0, 12))
-
-        ctk.CTkButton(
-            bottom,
-            text="保存して閉じる",
-            height=36,
-            width=138,
-            fg_color="#1d4ed8",
-            hover_color="#1e40af",
-            text_color="#ffffff",
-            font=_app_font(size=12, weight="bold"),
-            command=self._on_save_and_close,
-        ).pack(side="right", padx=(8, 0))
-
-        ctk.CTkButton(
-            bottom,
-            text="キャンセル",
-            height=36,
-            width=110,
-            fg_color="#fafafa",
-            hover_color="#e5e7eb",
-            text_color="#374151",
-            border_color="#9ca3af",
-            border_width=1,
-            font=_app_font(size=12),
-            command=self.destroy,
-        ).pack(side="right")
+        # Auto-fit height if system font / DPI scaling requires slightly more room
+        try:
+            self.update_idletasks()
+            req_h = self.winfo_reqheight()
+            if req_h > 540:
+                self.geometry(f"620x{req_h}")
+        except Exception:
+            pass
 
     def _on_save_and_close(self) -> None:
         try:
