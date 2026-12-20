@@ -70,6 +70,7 @@ from ai_client import (
     format_adc_reauth_guidance,
     is_adc_init_exception,
     is_adc_profile,
+    is_two_stage_profile,
 )
 from model_catalog import load_model_catalog_with_status
 from config_manager import (
@@ -80,7 +81,8 @@ from config_manager import (
 )
 from terms_consent import TermsConsentDialog
 from single_instance import SingleInstanceLocker
-from app_logger import setup_logger, get_safe_error_summary
+from app_logger import PrivacySanitizingFilter, setup_logger, get_safe_error_summary
+from providers.credentials import CredentialSlot, ProfileCredentialStore
 from app_paths import (
     get_keyring_service_name,
     get_config_dir,
@@ -2550,7 +2552,9 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.current_env = active_p.environment
         p_name = active_p.name
-        if active_p.provider == "vertex_ai":
+        if active_p.provider == "amivoice_bedrock":
+            provider_name = "AmiVoice + Bedrock (国内ZDR)"
+        elif active_p.provider == "vertex_ai":
             provider_name = "Vertex AI"
         else:
             provider_name = "Google AI Studio"
@@ -2566,6 +2570,29 @@ class MeSAPrototypeApp(ctk.CTk):
                 except Exception:
                     key = None
             if not key:
+                status_key = "unset"
+            elif getattr(active_p, "api_verification_status", "unverified") == "verified":
+                status_key = "verified"
+            elif getattr(active_p, "api_verification_status", "unverified") == "failed":
+                status_key = "failed"
+            else:
+                status_key = "unverified"
+        elif active_p.provider == "amivoice_bedrock":
+            stt_key = None
+            llm_key = None
+            if active_p.credential_ref:
+                try:
+                    store = ProfileCredentialStore(keyring_module=keyring)
+                    stt_key = store.get_secret(active_p.credential_ref, CredentialSlot.STT)
+                    llm_key = store.get_secret(active_p.credential_ref, CredentialSlot.LLM)
+                except Exception:
+                    stt_key = None
+                    llm_key = None
+            if stt_key:
+                PrivacySanitizingFilter.register_secret(stt_key)
+            if llm_key:
+                PrivacySanitizingFilter.register_secret(llm_key)
+            if not (stt_key and llm_key):
                 status_key = "unset"
             elif getattr(active_p, "api_verification_status", "unverified") == "verified":
                 status_key = "verified"
@@ -2596,7 +2623,7 @@ class MeSAPrototypeApp(ctk.CTk):
         if self.current_env == "TEST":
             bg_color = "#ffe082"
             main_color = "#bf360c"
-            region_str = f" ｜ リージョン: {active_p.region}" if (active_p.provider == "vertex_ai" and active_p.region) else ""
+            region_str = f" ｜ リージョン: {active_p.region}" if (active_p.provider in ("vertex_ai", "amivoice_bedrock") and active_p.region) else ""
             info_text = f"【テスト環境】 プロファイル: {p_name} ｜ プロバイダー: {provider_name}{region_str} ｜ モデル: {model_disp}"
             sub_text = "※実患者データの送信は禁止されています（模擬音声のみ使用可）"
             self.header_frame.configure(
@@ -2736,7 +2763,12 @@ class MeSAPrototypeApp(ctk.CTk):
         prof_display = "Google AI Studio（テスト環境）"
         if active_profile:
             prov = getattr(active_profile, "provider", "google_ai_studio")
-            prov_name = "Vertex AI" if prov == "vertex_ai" else "Google AI Studio"
+            if prov == "amivoice_bedrock":
+                prov_name = "AmiVoice + Amazon Bedrock"
+            elif prov == "vertex_ai":
+                prov_name = "Vertex AI"
+            else:
+                prov_name = "Google AI Studio"
             env = getattr(active_profile, "environment", "TEST")
             env_name = "本番環境" if env == "PRODUCTION" else "テスト環境"
             prof_display = f"{prov_name}（{env_name}）"
@@ -2849,10 +2881,18 @@ class MeSAPrototypeApp(ctk.CTk):
                 "empty": "接続プロファイルが1件も設定されていません。",
             }
             err_msg = msg_map.get(profiles_status, f"プロファイル設定ファイルの状態が不正です ({profiles_status})。")
+            if profiles_status == "unsupported_version":
+                from config_manager import MESA_OFFICIAL_HOMEPAGE_URL
+                guidance_tail = (
+                    "この設定ファイルはより新しいバージョンのMeSAで作成された可能性があります。\n"
+                    f"最新版のMeSAをご利用ください。\n公式ホームページ: {MESA_OFFICIAL_HOMEPAGE_URL}"
+                )
+            else:
+                guidance_tail = "「AI接続設定」画面を開き、設定を修復または作成してください。"
             return (
                 False,
                 "録音開始エラー (設定ファイル異常)",
-                f"{err_msg}\n\n「AI接続設定」画面を開き、設定を修復または作成してください。",
+                f"{err_msg}\n\n{guidance_tail}",
                 f"録音拒否: プロファイル設定異常 ({profiles_status})",
             )
 
@@ -2933,35 +2973,59 @@ class MeSAPrototypeApp(ctk.CTk):
 
         # 5. 環境・プロバイダーに応じた必須項目およびローカル資格情報の事前検証 (オフライン検査)
         if self.current_env == "PRODUCTION":
-            if active_p.provider != "vertex_ai":
+            if active_p.provider == "vertex_ai":
+                if active_p.auth_type != "adc":
+                    return (
+                        False,
+                        "録音開始エラー (本番環境認証設定不正)",
+                        f"Vertex AI の本番環境では ADC 認証のみが許可されています。\n現在の認証方式: {active_p.auth_type}",
+                        "録音拒否: 本番認証設定不正",
+                    )
+
+                if active_p.region not in ("asia-northeast1", "asia-northeast2"):
+                    return (
+                        False,
+                        "録音開始エラー (リージョン制限違反)",
+                        "本番環境のリージョンは国内のみ許可されています。\n\n"
+                        "国内リージョン：asia-northeast1：東京、asia-northeast2：大阪\n"
+                        f"現在の設定値: {active_p.region}",
+                        "録音拒否: リージョン制限違反",
+                    )
+            elif active_p.provider == "amivoice_bedrock":
+                if active_p.auth_type != "dual_api_key":
+                    return (
+                        False,
+                        "録音開始エラー (本番環境認証設定不正)",
+                        f"AmiVoice + Amazon Bedrock では2鍵APIキー認証のみが許可されています。\n現在の認証方式: {active_p.auth_type}",
+                        "録音拒否: 本番認証設定不正",
+                    )
+                if active_p.region != "ap-northeast-1":
+                    return (
+                        False,
+                        "録音開始エラー (リージョン制限違反)",
+                        "本番環境の AmiVoice + Amazon Bedrock は東京リージョン (ap-northeast-1) のみ許可されています。\n"
+                        f"現在の設定値: {active_p.region}",
+                        "録音拒否: リージョン制限違反",
+                    )
+                if not str(active_p.model or "").strip().startswith("jp."):
+                    return (
+                        False,
+                        "録音開始エラー (モデル制限違反)",
+                        "本番環境の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。\n"
+                        f"現在の設定値: {active_p.model}",
+                        "録音拒否: モデル制限違反",
+                    )
+            else:
                 return (
                     False,
                     "録音開始エラー (本番環境設定不正)",
-                    "本番環境では Vertex AI のみが許可されています。\n"
+                    "本番環境では AmiVoice + Amazon Bedrock または Vertex AI のみが許可されています。\n"
                     f"現在のプロバイダー: {active_p.provider}\n\n"
-                    "「AI接続設定」画面でプロバイダーを Vertex AI に変更してください。",
+                    "「AI接続設定」画面で本番対応プロバイダーに変更してください。",
                     "録音拒否: 本番プロバイダー不正",
                 )
 
-            if active_p.auth_type != "adc":
-                return (
-                    False,
-                    "録音開始エラー (本番環境認証設定不正)",
-                    f"本番環境では ADC 認証のみが許可されています。\n現在の認証方式: {active_p.auth_type}",
-                    "録音拒否: 本番認証設定不正",
-                )
-
-            if active_p.region not in ("asia-northeast1", "asia-northeast2"):
-                return (
-                    False,
-                    "録音開始エラー (リージョン制限違反)",
-                    "本番環境のリージョンは国内のみ許可されています。\n\n"
-                    "国内リージョン：asia-northeast1：東京、asia-northeast2：大阪\n"
-                    f"現在の設定値: {active_p.region}",
-                    "録音拒否: リージョン制限違反",
-                )
-
-        # プロバイダー別の検証 (Vertex AI は本番・テスト共通で Google Cloud プロジェクトID と ADC 資格情報が必須)
+        # プロバイダー別の検証
         if active_p.provider == "vertex_ai":
             if not active_p.project_id:
                 return (
@@ -2970,6 +3034,43 @@ class MeSAPrototypeApp(ctk.CTk):
                     "Vertex AI では Google Cloud プロジェクトID の設定が必須です。\n\n"
                     "「AI接続設定」画面でプロジェクトIDを入力してください。",
                     "録音拒否: プロジェクトID未設定",
+                )
+        elif active_p.provider == "amivoice_bedrock":
+            if active_p.region != "ap-northeast-1":
+                return (
+                    False,
+                    "録音開始エラー (リージョン制限違反)",
+                    "AmiVoice + Amazon Bedrock のリージョンは東京 (ap-northeast-1) 固定です。\n"
+                    f"現在の設定値: {active_p.region}",
+                    "録音拒否: リージョン制限違反",
+                )
+            if not str(active_p.model or "").strip().startswith("jp."):
+                return (
+                    False,
+                    "録音開始エラー (モデル制限違反)",
+                    "Amazon Bedrock のモデルは国内推論プロファイル (jp.*) のみ許可されています。\n"
+                    f"現在の設定値: {active_p.model}",
+                    "録音拒否: モデル制限違反",
+                )
+            ref = active_p.credential_ref
+            has_stt = False
+            has_llm = False
+            if ref:
+                try:
+                    import keyring
+                    store = ProfileCredentialStore(keyring_module=keyring)
+                    has_stt = store.has_secret(ref, CredentialSlot.STT)
+                    has_llm = store.has_secret(ref, CredentialSlot.LLM)
+                except Exception:
+                    has_stt = False
+                    has_llm = False
+            if not (has_stt and has_llm):
+                return (
+                    False,
+                    "録音開始エラー (APIキー未設定)",
+                    "AmiVoice + Amazon Bedrock に必要な2種類の API キー（AmiVoice / Amazon Bedrock）が設定されていません。\n\n"
+                    "「AI接続設定」画面を開き、両方の API キーを入力・保存してください。",
+                    "録音拒否: APIキー未設定",
                 )
         elif active_p.provider == "google_ai_studio":
             ref = active_p.credential_ref
@@ -4273,6 +4374,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         # 音声認識補助辞書のスナップショット採取（送信処理中の設定変更から完全分離）
         snapshot_dict_prompt = ""
+        snapshot_dict_data = None
         if self.config_manager:
             try:
                 snapshot_dict_prompt = (
@@ -4280,6 +4382,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 )
             except Exception:
                 snapshot_dict_prompt = ""
+            if hasattr(self.config_manager, "load_dictionary"):
+                try:
+                    snapshot_dict_data = self.config_manager.load_dictionary()
+                except Exception:
+                    snapshot_dict_data = None
 
         # プロンプト本文と辞書補助情報の結合 (辞書が有効かつ用語が存在する場合のみ末尾に結合)
         if snapshot_dict_prompt:
@@ -4474,20 +4581,53 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
 
         if snapshot_env == "PRODUCTION":
-            if snapshot_profile.provider != "vertex_ai" or snapshot_profile.auth_type != "adc":
+            if snapshot_profile.provider == "vertex_ai":
+                if snapshot_profile.auth_type != "adc":
+                    ctk_messagebox.show_error(
+                        "本番接続エラー",
+                        "本番環境 (Vertex AI) は ADC 認証のみ許可されています。\n「AI接続設定」からプロファイル設定を修正してください。\n※元音声ファイルは保護されています。",
+                        parent=self,
+                    )
+                    return
+                if snapshot_profile.region not in ("asia-northeast1", "asia-northeast2"):
+                    self.logger.warning(
+                        f"[監査ログ] 設定検証で拒否: 本番リージョン不正 (指定値={snapshot_profile.region}) ｜ APIリクエスト未実施"
+                    )
+                    ctk_messagebox.show_error(
+                        "本番リージョン不正",
+                        f"本番環境のリージョンは国内（東京/大阪）のみ許可されています。\n指定値: {snapshot_profile.region}\n「AI接続設定」から国内リージョンを選択してください。\n※元音声ファイルは保護されています。",
+                        parent=self,
+                    )
+                    return
+            elif snapshot_profile.provider == "amivoice_bedrock":
+                if snapshot_profile.auth_type != "dual_api_key":
+                    ctk_messagebox.show_error(
+                        "本番接続エラー",
+                        "本番環境 (AmiVoice + Amazon Bedrock) は2鍵APIキー認証のみ許可されています。\n「AI接続設定」からプロファイル設定を修正してください。\n※元音声ファイルは保護されています。",
+                        parent=self,
+                    )
+                    return
+                if snapshot_profile.region != "ap-northeast-1":
+                    self.logger.warning(
+                        f"[監査ログ] 設定検証で拒否: 本番リージョン不正 (指定値={snapshot_profile.region}) ｜ APIリクエスト未実施"
+                    )
+                    ctk_messagebox.show_error(
+                        "本番リージョン不正",
+                        f"本番環境の AmiVoice + Amazon Bedrock は東京 (ap-northeast-1) のみ許可されています。\n指定値: {snapshot_profile.region}\n※元音声ファイルは保護されています。",
+                        parent=self,
+                    )
+                    return
+                if not str(snapshot_profile.model or "").strip().startswith("jp."):
+                    ctk_messagebox.show_error(
+                        "本番モデル設定不正",
+                        f"Amazon Bedrock のモデルは国内推論プロファイル (jp.*) のみ許可されています。\n指定値: {snapshot_profile.model}\n※元音声ファイルは保護されています。",
+                        parent=self,
+                    )
+                    return
+            else:
                 ctk_messagebox.show_error(
                     "本番接続エラー",
-                    "本番環境は Vertex AI と ADC 認証の組み合わせのみ許可されています。\n「AI接続設定」からプロファイル設定を修正してください。\n※元音声ファイルは保護されています。",
-                    parent=self,
-                )
-                return
-            if snapshot_profile.region not in ("asia-northeast1", "asia-northeast2"):
-                self.logger.warning(
-                    f"[監査ログ] 設定検証で拒否: 本番リージョン不正 (指定値={snapshot_profile.region}) ｜ APIリクエスト未実施"
-                )
-                ctk_messagebox.show_error(
-                    "本番リージョン不正",
-                    f"本番環境のリージョンは国内（東京/大阪）のみ許可されています。\n指定値: {snapshot_profile.region}\n「AI接続設定」から国内リージョンを選択してください。\n※元音声ファイルは保護されています。",
+                    "本番環境は AmiVoice + Amazon Bedrock または Vertex AI (ADC) のみ許可されています。\n「AI接続設定」からプロファイル設定を修正してください。\n※元音声ファイルは保護されています。",
                     parent=self,
                 )
                 return
@@ -4509,6 +4649,40 @@ class MeSAPrototypeApp(ctk.CTk):
                         parent=self,
                     )
                     return
+
+        if snapshot_profile.provider == "amivoice_bedrock":
+            if snapshot_profile.region != "ap-northeast-1" or not str(snapshot_profile.model or "").strip().startswith("jp."):
+                ctk_messagebox.show_error(
+                    "接続設定エラー",
+                    "AmiVoice + Amazon Bedrock は東京リージョン (ap-northeast-1) および国内推論プロファイル (jp.*) のみ許可されています。\n「AI接続設定」をご確認ください。\n※元音声ファイルは保護されています。",
+                    parent=self,
+                )
+                return
+            has_stt = False
+            has_llm = False
+            ref = snapshot_profile.credential_ref
+            if ref:
+                try:
+                    import keyring
+                    store = ProfileCredentialStore(keyring_module=keyring)
+                    stt_val = store.get_secret(ref, CredentialSlot.STT)
+                    llm_val = store.get_secret(ref, CredentialSlot.LLM)
+                    if stt_val:
+                        PrivacySanitizingFilter.register_secret(stt_val)
+                    if llm_val:
+                        PrivacySanitizingFilter.register_secret(llm_val)
+                    has_stt = bool(stt_val)
+                    has_llm = bool(llm_val)
+                except Exception:
+                    has_stt = False
+                    has_llm = False
+            if not (has_stt and has_llm):
+                ctk_messagebox.show_error(
+                    "認証キー未設定エラー",
+                    "AmiVoice + Amazon Bedrock 用の2種類の API キー（AmiVoice / Amazon Bedrock）が登録されていません。\n「AI接続設定」画面を開き、両方のAPIキーを設定・保存してください。\n※元音声ファイルは保護されています。",
+                    parent=self,
+                )
+                return
 
         if snapshot_profile.provider == "vertex_ai" and not snapshot_profile.project_id:
             ctk_messagebox.show_error(
@@ -4537,22 +4711,25 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
 
         # 3. UI 送信中状態への移行
+        is_two_stage = is_two_stage_profile(snapshot_profile)
         self._set_sending_ui_state(True)
         self.is_cancelling = False
+        first_step_label = "[1/3]" if is_two_stage else "[1/2]"
         self.set_status(
-            f"送信開始 [{snapshot_env} - {snapshot_profile.provider}]: {fname} -> [1/2] Ogg Opus 圧縮・サイズ検証中...",
+            f"送信開始 [{snapshot_env} - {snapshot_profile.provider}]: {fname} -> {first_step_label} Ogg Opus 圧縮・サイズ検証中...",
             level="normal"
         )
 
         # 送信先情報の解決と監査ログ出力
-        endpoint = (
-            f"{snapshot_profile.region}-aiplatform.googleapis.com"
-            if snapshot_profile.provider == "vertex_ai"
-            else "generativelanguage.googleapis.com"
-        )
+        if snapshot_profile.provider == "amivoice_bedrock":
+            endpoint = f"acp-api.amivoice.com -> bedrock-runtime.{snapshot_profile.region or 'ap-northeast-1'}.amazonaws.com"
+        elif snapshot_profile.provider == "vertex_ai":
+            endpoint = f"{snapshot_profile.region}-aiplatform.googleapis.com"
+        else:
+            endpoint = "generativelanguage.googleapis.com"
         region_str = (
             f", リージョン={snapshot_profile.region}"
-            if snapshot_profile.provider == "vertex_ai" and snapshot_profile.region
+            if snapshot_profile.provider in ("vertex_ai", "amivoice_bedrock") and snapshot_profile.region
             else ""
         )
         self._current_endpoint = endpoint
@@ -4629,14 +4806,26 @@ class MeSAPrototypeApp(ctk.CTk):
 
                 def _on_proc_progress(stg: str, msg: str):
                     prefix = f"送信中 [{snapshot_env} - {snapshot_profile.provider}]: {fname} -> "
-                    if stg == "compressing":
-                        ui_text = f"{prefix}[1/2] Ogg Opus 圧縮・サイズ検証中..."
-                    elif stg == "cloud_waiting":
-                        ui_text = f"{prefix}[2/2] クラウドAIへ送信・推論待機中..."
-                    elif stg == "completed":
-                        ui_text = f"{prefix}AI応答受領・完了処理中..."
+                    if is_two_stage:
+                        if stg == "compressing":
+                            ui_text = f"{prefix}[1/3] Ogg Opus 圧縮・サイズ検証中..."
+                        elif stg == "stt_waiting":
+                            ui_text = f"{prefix}[2/3] AmiVoice (nolog) で音声を文字起こし中..."
+                        elif stg == "llm_waiting":
+                            ui_text = f"{prefix}[3/3] Amazon Bedrock (東京/JP) で SOAP 下書きを生成中..."
+                        elif stg == "completed":
+                            ui_text = f"{prefix}AI応答受領・完了処理中..."
+                        else:
+                            ui_text = f"{prefix}{msg}"
                     else:
-                        ui_text = f"{prefix}{msg}"
+                        if stg == "compressing":
+                            ui_text = f"{prefix}[1/2] Ogg Opus 圧縮・サイズ検証中..."
+                        elif stg == "cloud_waiting":
+                            ui_text = f"{prefix}[2/2] クラウドAIへ送信・推論待機中..."
+                        elif stg == "completed":
+                            ui_text = f"{prefix}AI応答受領・完了処理中..."
+                        else:
+                            ui_text = f"{prefix}{msg}"
                     _notify_ui(stg, ui_text)
 
                 res = processor.process_audio(
@@ -4649,6 +4838,7 @@ class MeSAPrototypeApp(ctk.CTk):
                     current_env=snapshot_env,
                     catalog_data=snapshot_catalog_data,
                     catalog_status=snapshot_catalog_status,
+                    dictionary_data=snapshot_dict_data,
                 )
                 result = {
                     "success": res.get("success", False),
@@ -4802,6 +4992,23 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.logger.warning(f"プロファイル状態の更新に失敗しました: {get_safe_error_summary(e)}")
             return False
 
+    def _reset_profile_verification_on_auth_error(self, profile_id: Optional[str] = None) -> bool:
+        """送信時に API キー失効・認証エラー（401）が検知された場合、対象プロファイルの
+        確認状態をディスク上で unverified に戻し、メイン画面ヘッダー表示を更新する。
+        Fail-Closed (is_profiles_save_permitted) を厳守する。
+        """
+        return self._update_profile_verification_fields_on_disk(
+            profile_id=profile_id,
+            updates={
+                "api_verification_status": "unverified",
+                "last_actual_model": "",
+                "model_match_status": "",
+            },
+            remove_keys=("last_latency",),
+            only_adc=False,
+            audit_log_msg="[監査ログ] 送信時認証エラー(401)に伴い、対象プロファイルの接続確認状態を未確認へ更新しました",
+        )
+
     def _reset_active_adc_verification_on_auth_error(self, profile_id: Optional[str] = None) -> bool:
         """送信時に ADC 認証切れ・資格情報不在が検知された場合、対象 ADC プロファイルの
         確認状態をディスク上で unverified に戻し、メイン画面ヘッダー表示を更新する。
@@ -4874,9 +5081,12 @@ class MeSAPrototypeApp(ctk.CTk):
                     "TIMEOUT", "HTTP_429", "HTTP_401", "HTTP_403", "HTTP_404", "HTTP_5XX",
                     "API_ERROR", "NETWORK_ERROR", "SYSTEM_ERROR", "FILE_NOT_FOUND",
                     "FILE_LOCKED", "AUDIO_CORRUPTED", "SIZE_EXCEEDED", "CONVERSION_ERROR",
-                    "CLIENT_INIT_ERROR", "ADC_AUTH_ERROR", "TEMPERATURE_UNSUPPORTED"
+                    "CLIENT_INIT_ERROR", "ADC_AUTH_ERROR", "TEMPERATURE_UNSUPPORTED",
+                    "ANTHROPIC_USE_CASE_REQUIRED", "AWS_ACCOUNT_VERIFYING",
+                    "MODEL_NOT_AVAILABLE_FOR_ACCOUNT", "ZDR_RETENTION_CONFLICT",
+                    "AMIVOICE_ERROR", "AMIVOICE_CONFIG_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
                 }
-                ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError"}
+                ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError", "ProviderApiError"}
 
                 safe_code = raw_code if raw_code in ALLOWED_CODES else "SYSTEM_ERROR"
                 safe_type = raw_type if raw_type in ALLOWED_TYPES else "UnexpectedException"
@@ -4892,12 +5102,15 @@ class MeSAPrototypeApp(ctk.CTk):
                         f"[監査ログ] 音声送信失敗: 分類={safe_code}, 例外種別={safe_type}"
                     )
 
-                # ADC 認証切れ・資格情報不在時は接続確認済み状態を未確認へ戻す
+                # 認証切れ・資格情報無効時は接続確認済み状態を未確認へ戻す
                 if safe_code == "ADC_AUTH_ERROR" or (
                     safe_code == "HTTP_401" and isinstance(result, dict) and result.get("provider") == "vertex_ai"
                 ):
                     target_pid = result.get("profile_id") if isinstance(result, dict) else None
                     self._reset_active_adc_verification_on_auth_error(target_pid)
+                elif safe_code == "HTTP_401" and isinstance(result, dict) and result.get("provider") == "amivoice_bedrock":
+                    target_pid = result.get("profile_id") if isinstance(result, dict) else None
+                    self._reset_profile_verification_on_auth_error(target_pid)
 
                 # ステータスバー表示
                 self.set_status(f"送信失敗: {err_msg}", level="error")

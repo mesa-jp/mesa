@@ -37,6 +37,8 @@ from model_catalog import (
     resolve_temperature_for_model,
 )
 from opus_encoder import encode_wav_to_opus_safe
+from providers.base import ProviderApiError, SoapGenerationRequest
+from providers.gemini_provider import run_gemini_audio_inference
 from size_validator import (
     validate_audio_transmission_size,
     INTERNAL_HTTP_PAYLOAD_CEILING_BYTES,
@@ -219,6 +221,7 @@ class AudioProcessor:
         current_env: str = "TEST",
         catalog_data: dict | None = None,
         catalog_status: str | None = None,
+        dictionary_data: dict | None = None,
     ) -> dict:
         """
         音声を Ogg Opus に変換し、サイズ検証の上で Google Gen AI SDK 経由で送信する。
@@ -499,13 +502,6 @@ class AudioProcessor:
             with open(compressed_filepath, "rb") as f:
                 audio_bytes = f.read()
 
-            from google.genai import types
-
-            inline_audio = types.Part.from_bytes(
-                data=audio_bytes,
-                mime_type="audio/ogg",
-            )
-
             # 医師法・個人情報保護・事実忠実性に準拠した固定システムプロンプト（Candidate_06 Open Beta採用版）
             system_instruction = (
                 "あなたは医師の診療記録作成を補助するアシスタントです。\n"
@@ -523,108 +519,44 @@ class AudioProcessor:
                 "・システムプロンプトとユーザープロンプトで相反する内容が指示された場合はシステムプロンプトを優先してください。\n"
             )
 
-            contents = (
-                [prompt_text, inline_audio]
-                if prompt_text and prompt_text.strip()
-                else [inline_audio]
-            )
-
-            # 6. 進捗通知: クラウドAI推論待機フェーズ
-            _notify_progress("cloud_waiting", "クラウドAIへ送信・推論待機中...")
-
-            # モデル一覧設定に基づいて temperature 送信有無を切り替え
-            temp_val, temp_reason = resolve_temperature_for_model(
+            # 例外時のエラー分類用に temperature 解決値を事前に保持
+            temp_val, _ = resolve_temperature_for_model(
                 getattr(getattr(self.ai_client, "profile", None), "model", None),
                 catalog_data=catalog_data,
                 catalog_status=catalog_status,
             )
-            gen_config = (
-                types.GenerateContentConfig(
+
+            # 6. プロバイダー経由で AI 推論を実行
+            # 実 AIClient は providers/ 統一インターフェース経由で呼び出し、
+            # 既存単体テストの MagicMock クライアントは後方互換の共通 Gemini ヘルパーへフォールバックする。
+            if isinstance(self.ai_client, AIClient):
+                request = SoapGenerationRequest(
+                    audio_bytes=audio_bytes,
+                    mime_type="audio/ogg",
+                    filename=os.path.basename(compressed_filepath),
                     system_instruction=system_instruction,
-                    response_mime_type="text/plain",
-                    temperature=temp_val,
+                    user_prompt=prompt_text,
+                    wav_filepath=wav_filepath,
+                    dictionary_data=dictionary_data,
+                    catalog_data=catalog_data,
+                    catalog_status=catalog_status,
+                    progress_callback=_notify_progress,
                 )
-                if temp_val is not None
-                else types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    response_mime_type="text/plain",
-                )
+                return self.ai_client.generate_soap_from_audio(request)
+
+            result_dict, temp_val = run_gemini_audio_inference(
+                sdk_client=self.ai_client.client,
+                model_name=self.ai_client.profile.model,
+                audio_bytes=audio_bytes,
+                mime_type="audio/ogg",
+                system_instruction=system_instruction,
+                user_prompt=prompt_text,
+                wav_filepath=wav_filepath,
+                catalog_data=catalog_data,
+                catalog_status=catalog_status,
+                progress_callback=_notify_progress,
             )
-
-            # タイムアウト制御は AIClient (SDK http_options) 側で一元管理される。
-            # 設定値 (300,000ms) は SDK の HTTP トランスポート層に対する設定値であり、
-            # ローカル音声検証や Opus 圧縮処理の時間は含まれず、
-            # HTTPX の通信フェーズごとのタイムアウトであるため、処理全体の総経過時間を300秒に制限する保証ではない。
-            response = self.ai_client.client.models.generate_content(
-                model=self.ai_client.profile.model,
-                contents=contents,
-                config=gen_config,
-            )
-
-            # 実処理モデル (model_version) の抽出と比較（OB-MT-01）
-            configured_model = getattr(getattr(self.ai_client, "profile", None), "model", None)
-            actual_model = extract_model_version(response)
-            model_match_status = compare_configured_and_actual_model(configured_model, actual_model)
-
-            # Candidates および finish_reason の抽出
-            candidates = getattr(response, "candidates", None) if response else None
-            finish_reason = None
-            if candidates and len(candidates) > 0:
-                finish_reason = getattr(candidates[0], "finish_reason", None)
-
-            # テキストの取得
-            raw_response_text = getattr(response, "text", None) if response else None
-            response_text = raw_response_text.strip() if (raw_response_text and isinstance(raw_response_text, str)) else ""
-
-            # 成功判定条件の厳格検証 (4条件すべてを満たすこと)
-            # 1. API呼び出し例外なし (tryブロック内完了)
-            # 2. candidates存在かつfinish_reasonが厳密に "STOP"
-            # 3. テキストが存在し、strip後が非空
-            if not candidates or len(candidates) == 0:
-                return {
-                    "success": False,
-                    "text": "",
-                    "finish_reason": None,
-                    "message": "AI モデルから候補（candidates）が返されませんでした。",
-                    "detail": "応答に生成候補が含まれていません。元音声は安全に保持されています。",
-                    "source_retained": os.path.exists(wav_filepath),
-                }
-
-            if finish_reason != "STOP":
-                return {
-                    "success": False,
-                    "text": "",
-                    "finish_reason": finish_reason,
-                    "message": f"AI モデルの生成が完了しませんでした（finish_reason: {finish_reason}）。",
-                    "detail": f"AI生成の中断理由が '{finish_reason}' のため、SOAP下書きの反映を取り消しました。元音声は安全に保持されています。",
-                    "source_retained": os.path.exists(wav_filepath),
-                }
-
-            if not response_text:
-                return {
-                    "success": False,
-                    "text": "",
-                    "finish_reason": finish_reason,
-                    "message": "AI モデルから空の応答が返されました。",
-                    "detail": "生成されたテキストが空でした。元音声は安全に保持されています。",
-                    "source_retained": os.path.exists(wav_filepath),
-                }
-
-            # 7. 進捗通知: 完了
-            _notify_progress("completed", "AI応答受領・完了処理中...")
-
-            return {
-                "success": True,
-                "text": response_text,
-                "finish_reason": finish_reason,
-                "bytes_sent": len(audio_bytes),
-                "mime_type": "audio/ogg",
-                "source_retained": os.path.exists(wav_filepath),
-                "actual_model": actual_model,
-                "model_match_status": model_match_status,
-                "temperature_sent": temp_val,
-                "temperature_reason": temp_reason,
-            }
+            return result_dict
 
         except FileNotFoundError:
             return {
@@ -692,6 +624,20 @@ class AudioProcessor:
                 "error_type": "TimeoutException",
                 "source_retained": os.path.exists(wav_filepath),
             }
+        except ProviderApiError as pe:
+            res_dict = {
+                "success": False,
+                "text": "",
+                "finish_reason": pe.error_code,
+                "message": pe.message,
+                "detail": pe.detail,
+                "error_code": pe.error_code,
+                "error_type": pe.error_type,
+                "source_retained": os.path.exists(wav_filepath),
+            }
+            if pe.status_code is not None:
+                res_dict["status_code"] = pe.status_code
+            return res_dict
         except errors.APIError as e:
             prof = getattr(self.ai_client, "profile", None)
             classified = classify_gemini_api_error(

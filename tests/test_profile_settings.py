@@ -1774,7 +1774,7 @@ class TestProfileModelPersistence(unittest.TestCase):
         # ファイルが DPAPI ヘッダー付きで暗号化保存されていること
         with open(cm.profiles_path, "rb") as f:
             raw = f.read()
-        self.assertTrue(raw.startswith(b"MESA_DAT"))
+        self.assertTrue(raw.startswith(DPAPI_HEADER))
         self.assertNotIn(b"gemini-1.5-pro-custom", raw)  # 暗号化されていること
 
         # 復号して読み込み
@@ -2078,8 +2078,18 @@ class TestIssueA04ADCFormPersistenceProtection(unittest.TestCase):
         dialog.combo_env.set.side_effect = lambda val: dialog.profiles[dialog.current_profile_index].update({"environment": "PRODUCTION" if "本番環境" in val else "TEST"})
 
         dialog.combo_provider = MagicMock()
-        dialog.combo_provider.get.side_effect = lambda: "Vertex AI" if dialog.profiles[dialog.current_profile_index].get("provider") == "vertex_ai" else "Google AI Studio"
-        dialog.combo_provider.set.side_effect = lambda val: dialog.profiles[dialog.current_profile_index].update({"provider": "vertex_ai" if val == "Vertex AI" else "google_ai_studio"})
+        dialog.combo_provider.get.side_effect = lambda: (
+            "AmiVoice (nolog) + Amazon Bedrock（国内ZDR推奨）"
+            if dialog.profiles[dialog.current_profile_index].get("provider") == "amivoice_bedrock"
+            else ("Vertex AI" if dialog.profiles[dialog.current_profile_index].get("provider") == "vertex_ai" else "Google AI Studio")
+        )
+        dialog.combo_provider.set.side_effect = lambda val: dialog.profiles[dialog.current_profile_index].update({
+            "provider": (
+                "amivoice_bedrock"
+                if "AmiVoice" in val
+                else ("vertex_ai" if "Vertex AI" in val else "google_ai_studio")
+            )
+        })
 
         dialog.combo_region = MagicMock()
         dialog.combo_region.get.side_effect = lambda: dialog.profiles[dialog.current_profile_index].get("region", "asia-northeast1")

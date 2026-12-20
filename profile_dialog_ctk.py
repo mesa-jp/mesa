@@ -55,18 +55,36 @@ from ai_client import (
     format_adc_reauth_guidance,
     is_adc_init_exception,
     is_adc_profile,
+    is_two_stage_profile,
 )
 from app_paths import get_keyring_service_name, get_app_icon_path
 from ime_helper import setup_ime_font
-from app_logger import setup_logger
+from app_logger import PrivacySanitizingFilter, setup_logger
 from config_manager import (
     DEFAULT_TEST_MODEL,
     DEFAULT_PRODUCTION_MODEL,
     get_default_model_for_env,
 )
 from model_catalog import get_provider_model_candidates, get_verified_models_note
+from providers.credentials import CredentialSlot, ProfileCredentialStore
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
+
+ENV_LABEL_TEST = "テスト環境 (実験・プロンプト検証)"
+ENV_LABEL_PROD = "本番環境 (国内限定)"
+
+PROVIDER_LABEL_AI_STUDIO = "Google AI Studio"
+PROVIDER_LABEL_VERTEX_TEST = "Vertex AI"
+PROVIDER_LABEL_VERTEX_PROD = "Vertex AI（法人・代理店オプトアウト契約組織向け）"
+PROVIDER_LABEL_AMIVOICE_BEDROCK = "AmiVoice (nolog) + Amazon Bedrock（国内ZDR推奨）"
+
+REGION_LABEL_VERTEX_TOKYO = "asia-northeast1 (東京) [本番推奨・国内限定]"
+REGION_LABEL_VERTEX_OSAKA = "asia-northeast2 (大阪) [国内・現在Gemini未提供]"
+REGION_LABEL_VERTEX_GLOBAL = "global (グローバル) [TEST専用・自動負荷分散]"
+REGION_LABEL_BEDROCK_TOKYO = "ap-northeast-1 (東京) [国内ZDR・JP推論固定]"
+
+DEFAULT_BEDROCK_MODEL = "jp.anthropic.claude-sonnet-4-6"
+DEFAULT_AMIVOICE_ENGINE = "-a-medical"
 
 
 class EditableModelComboBox(ctk.CTkComboBox):
@@ -91,12 +109,14 @@ def mask_sensitive_text(text: str) -> str:
     # Generic base64 / token pattern
     s = re.sub(r'AQ\.[0-9A-Za-z-_]{15,}', 'AQ***[MASKED]', s)
     s = re.sub(r'ya29\.[0-9A-Za-z-_]{15,}', 'ya29***[MASKED]', s)
+    # Bedrock / AWS / AmiVoice / 登録済みシークレットも含めて共通サニタイザでマスク
+    s = PrivacySanitizingFilter.sanitize_text(s)
     return s
 
 
 _RE_SAFE_MODEL = re.compile(r'^[a-zA-Z0-9._-]{1,64}$')
 _RE_SAFE_REGION = re.compile(r'^[a-zA-Z0-9-]{1,32}$')
-_ALLOWED_PROVIDERS = ("google_ai_studio", "vertex_ai")
+_ALLOWED_PROVIDERS = ("google_ai_studio", "vertex_ai", "amivoice_bedrock")
 _ALLOWED_ENVS = ("TEST", "PRODUCTION")
 
 
@@ -566,8 +586,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.on_profile_activated = on_profile_activated
 
         self.title("🌐 AI接続プロファイル設定")
-        self.geometry("780x510")
-        self.minsize(740, 480)
+        self.geometry("820x580")
+        self.minsize(760, 520)
         self.configure(fg_color="#f5f6f8")
 
         # アプリアイコン (.ico) の設定
@@ -671,13 +691,18 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         if status == "unsupported_version":
             # UNSUPPORTED_VERSION: 未対応バージョン (新規作成禁止)
-            err = details.get("error", "未対応のプロファイル設定バージョンです。最新版のMeSAをご利用ください。")
+            from config_manager import MESA_OFFICIAL_HOMEPAGE_URL
+            err = details.get(
+                "error",
+                f"未対応のプロファイル設定バージョンです。最新版のMeSAをご利用ください（公式HP: {MESA_OFFICIAL_HOMEPAGE_URL}）。",
+            )
             msg = (
                 "【未対応バージョン検知】\n\n"
                 f"{err}\n\n"
                 "※この設定ファイルはより新しいバージョンのMeSAで作成された可能性があります。\n"
                 "原本保全のため、旧版からの新規作成・初期化・通常保存は禁止されています (Fail-Closed)。\n"
-                "最新版のMeSAをご利用ください。"
+                "最新版のMeSAをご利用ください。\n"
+                f"公式ホームページ: {MESA_OFFICIAL_HOMEPAGE_URL}"
             )
             messagebox.showerror("未対応バージョン検知", msg, parent=self.parent or self)
             try:
@@ -950,7 +975,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.combo_env = ctk.CTkOptionMenu(
             self.form_container,
             height=30,
-            values=["テスト環境 (実験・プロンプト検証)", "本番環境 (Vertex AI 国内限定)"],
+            values=[ENV_LABEL_TEST, ENV_LABEL_PROD],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             fg_color="#ffffff",
@@ -964,7 +989,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.combo_env.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         r += 1
 
-        # プロバイダー (TEST時プルダウン、PROD時固定ラベル)
+        # プロバイダー (TEST / PROD ともにプルダウン選択可; PROD は国内ZDR推奨 + Vertex AI)
         self.lbl_provider_title = ctk.CTkLabel(
             self.form_container,
             text="プロバイダー:",
@@ -981,7 +1006,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.combo_provider = ctk.CTkOptionMenu(
             self.provider_frame,
             height=30,
-            values=["Google AI Studio", "Vertex AI"],
+            values=[
+                PROVIDER_LABEL_AI_STUDIO,
+                PROVIDER_LABEL_VERTEX_TEST,
+                PROVIDER_LABEL_AMIVOICE_BEDROCK,
+            ],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             fg_color="#ffffff",
@@ -1001,6 +1030,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text_color="#1565c0",
             anchor="w",
         )
+        self.lbl_provider_fixed.grid_remove()
         r += 1
 
         # モデル名 (候補選択＋手書き自由入力の両対応)
@@ -1202,6 +1232,88 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         self.edit_apikey.bind("<KeyRelease>", self._on_apikey_text_changed)
         setup_ime_font(self.edit_apikey)
+        r += 1
+
+        # AmiVoice APIキー (AmiVoice + Amazon Bedrock のみ)
+        self.lbl_stt_apikey_title = ctk.CTkLabel(
+            self.form_container,
+            text="AmiVoice APIキー:",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
+            text_color="#212121",
+            anchor="w",
+        )
+        self.lbl_stt_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
+
+        self.edit_stt_apikey = ctk.CTkEntry(
+            self.form_container,
+            height=30,
+            show="*",
+            placeholder_text="AmiVoice APIキー (APPKEY) を入力してください",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
+            fg_color="#ffffff",
+            text_color="#212121",
+            border_color="#757575",
+            border_width=1,
+        )
+        self.edit_stt_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
+        self.edit_stt_apikey.bind("<KeyRelease>", self._on_stt_apikey_text_changed)
+        setup_ime_font(self.edit_stt_apikey)
+        self.lbl_stt_apikey_title.grid_remove()
+        self.edit_stt_apikey.grid_remove()
+        r += 1
+
+        # Amazon Bedrock APIキー (AmiVoice + Amazon Bedrock のみ; 短期12時間/長期共通)
+        self.lbl_llm_apikey_title = ctk.CTkLabel(
+            self.form_container,
+            text="Bedrock APIキー:",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
+            text_color="#212121",
+            anchor="w",
+        )
+        self.lbl_llm_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
+
+        self.edit_llm_apikey = ctk.CTkEntry(
+            self.form_container,
+            height=30,
+            show="*",
+            placeholder_text="Amazon Bedrock APIキー（短期12時間 / 長期 共通）",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
+            fg_color="#ffffff",
+            text_color="#212121",
+            border_color="#757575",
+            border_width=1,
+        )
+        self.edit_llm_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
+        self.edit_llm_apikey.bind("<KeyRelease>", self._on_llm_apikey_text_changed)
+        setup_ime_font(self.edit_llm_apikey)
+        self.lbl_llm_apikey_title.grid_remove()
+        self.edit_llm_apikey.grid_remove()
+        r += 1
+
+        # 話者分離オプション (AmiVoice + Amazon Bedrock のみ)
+        self.lbl_diarize_title = ctk.CTkLabel(
+            self.form_container,
+            text="話者分離 (無料):",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
+            text_color="#212121",
+            anchor="w",
+        )
+        self.lbl_diarize_title.grid(row=r, column=0, padx=(12, 6), pady=4, sticky="w")
+
+        self.diarize_var = tk.BooleanVar(value=True)
+        self.chk_diarize = ctk.CTkCheckBox(
+            self.form_container,
+            text="話者分離を有効にする（医師・患者の発話区別を補助・推奨）",
+            variable=self.diarize_var,
+            onvalue=True,
+            offvalue=False,
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
+            text_color="#212121",
+            command=self._on_diarize_changed,
+        )
+        self.chk_diarize.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="w")
+        self.lbl_diarize_title.grid_remove()
+        self.chk_diarize.grid_remove()
         r += 1
 
         # 縦方向の伸縮余白（環境切り替え等で項目数が変化しても下部ボックスを最下部に完全固定）
@@ -1434,6 +1546,76 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 border_color="#1976d2",
             )
 
+    def _resolve_provider_from_choice(self, choice: str, env: str, fallback_provider: str = "") -> str:
+        """プルダウン表示文字列・環境・既存値から正規プロバイダーIDを解決する"""
+        c = str(choice or "").strip()
+        if "AmiVoice" in c or "Bedrock" in c or c == "amivoice_bedrock":
+            return "amivoice_bedrock"
+        if "Vertex AI" in c or c == "vertex_ai":
+            return "vertex_ai"
+        if "Google AI Studio" in c or c == "google_ai_studio":
+            if env == "PRODUCTION":
+                return "amivoice_bedrock" if fallback_provider == "amivoice_bedrock" else "vertex_ai"
+            return "google_ai_studio"
+        if env == "PRODUCTION":
+            return "amivoice_bedrock" if fallback_provider == "amivoice_bedrock" else "vertex_ai"
+        return "google_ai_studio"
+
+    def _provider_to_display_label(self, prov: str, env: str) -> str:
+        """正規プロバイダーIDからプルダウン表示文字列を返す"""
+        if prov == "amivoice_bedrock":
+            return PROVIDER_LABEL_AMIVOICE_BEDROCK
+        if prov == "vertex_ai":
+            return PROVIDER_LABEL_VERTEX_PROD if env == "PRODUCTION" else PROVIDER_LABEL_VERTEX_TEST
+        return PROVIDER_LABEL_AI_STUDIO
+
+    def _has_dual_keys(self, ref: str | None) -> tuple[bool, bool]:
+        """2段階型プロファイルの STT / LLM 双方のキー有無を返す (pending 優先, keyring 参照)"""
+        if not ref:
+            return (False, False)
+        store = ProfileCredentialStore(keyring_module=keyring)
+        stt_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.STT)
+        llm_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.LLM)
+
+        if stt_acct in self.pending_api_keys:
+            has_stt = bool(self.pending_api_keys[stt_acct])
+        else:
+            try:
+                has_stt = bool(store.get_account_secret(stt_acct))
+            except Exception:
+                has_stt = False
+
+        if llm_acct in self.pending_api_keys:
+            has_llm = bool(self.pending_api_keys[llm_acct])
+        else:
+            try:
+                has_llm = bool(store.get_account_secret(llm_acct))
+            except Exception:
+                has_llm = False
+
+        return (has_stt, has_llm)
+
+    def _set_two_stage_widgets_visible(self, visible: bool):
+        """AmiVoice + Bedrock 専用入力欄の表示・非表示を一括切替 (モック互換ガード付き)"""
+        for attr in (
+            "lbl_stt_apikey_title",
+            "edit_stt_apikey",
+            "lbl_llm_apikey_title",
+            "edit_llm_apikey",
+            "lbl_diarize_title",
+            "chk_diarize",
+        ):
+            w = getattr(self, attr, None)
+            if w is None:
+                continue
+            try:
+                if visible:
+                    w.grid()
+                else:
+                    w.grid_remove()
+            except Exception:
+                pass
+
     def _get_status_color(self, p: dict) -> str:
         """プロファイルの認証ステータス色を取得"""
         prov = p.get("provider", "google_ai_studio")
@@ -1456,6 +1638,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         elif prov == "vertex_ai":
             proj = p.get("project_id", "").strip()
             if not proj:
+                return "#757575"  # 未設定: 灰色
+        elif prov == "amivoice_bedrock":
+            has_stt, has_llm = self._has_dual_keys(ref)
+            if not (has_stt and has_llm):
                 return "#757575"  # 未設定: 灰色
 
         if status == "verified":
@@ -1492,8 +1678,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.btn_toggle_project.configure(text="表示")
 
     def _get_current_region_code(self) -> str:
-        """リージョン選択文字列から地域コード ('asia-northeast1', 'global' など) を抽出（自由入力対応）"""
+        """リージョン選択文字列から地域コード ('ap-northeast-1', 'asia-northeast1', 'global' など) を抽出（自由入力対応）"""
         raw = self.combo_region.get().strip()
+        if "ap-northeast-1" in raw:
+            return "ap-northeast-1"
         if "asia-northeast2" in raw:
             return "asia-northeast2"
         if "asia-northeast1" in raw:
@@ -1504,49 +1692,65 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             return raw.split("(")[0].strip()
         return raw or "asia-northeast1"
 
-    def _on_env_changed(self, choice, reset_region=True):
-        if "本番環境" in choice or choice == "PRODUCTION":
-            is_prod = True
-            is_test = False
-            new_env = "PRODUCTION"
-        elif "テスト環境" in choice or choice == "TEST":
-            is_prod = False
-            is_test = True
-            new_env = "TEST"
-        else:
-            is_prod = False
-            is_test = False
-            new_env = choice.strip() if choice else "UNCONFIGURED"
-
-        # メモリ上の選択中プロファイルへ即時反映 (未保存状態のまま維持)
-        idx = getattr(self, "current_profile_index", None)
-        if idx is None:
-            idx = self._get_selected_index()
-        old_env = None
-        if idx is not None and 0 <= idx < len(self.profiles):
-            old_env = self.profiles[idx].get("environment")
-            self.profiles[idx]["environment"] = new_env
-            if is_prod:
-                self.profiles[idx]["provider"] = "vertex_ai"
-                self.profiles[idx]["auth_type"] = "adc"
-                if not self.profiles[idx].get("region"):
-                    self.profiles[idx]["region"] = "asia-northeast1"
-
-        if is_prod:
-            self.combo_provider.grid_remove()
-            self.lbl_provider_fixed.grid(row=0, column=0, sticky="w")
+    def _apply_provider_widgets(self, prov: str, env: str, reset_region: bool = False):
+        """指定プロバイダー・環境に応じてフォーム各欄の表示・候補を同期する"""
+        if prov == "amivoice_bedrock":
             self.lbl_region_title.grid()
             self.combo_region.grid()
-            # 本番環境: 国内2拠点のみに制限
             self.combo_region.configure(
-                values=[
-                    "asia-northeast1 (東京) [本番推奨・国内限定]",
-                    "asia-northeast2 (大阪) [国内・現在Gemini未提供]",
-                ],
+                values=[REGION_LABEL_BEDROCK_TOKYO],
                 state="readonly",
             )
-            if reset_region:
-                self.combo_region.set("asia-northeast1 (東京) [本番推奨・国内限定]")
+            self.combo_region.set(REGION_LABEL_BEDROCK_TOKYO)
+            self.lbl_auth_type.configure(
+                text="2鍵 APIキー認証（AmiVoice nolog + Bedrock Bearer）",
+                text_color="#1b5e20",
+            )
+            if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
+                self.lbl_adc_action_title.grid_remove()
+                self.adc_action_frame.grid_remove()
+            self.lbl_project_title.grid_remove()
+            self.project_frame.grid_remove()
+            self.lbl_apikey_title.grid_remove()
+            self.edit_apikey.grid_remove()
+            self._set_two_stage_widgets_visible(True)
+            if hasattr(self, "edit_model") and isinstance(self.edit_model, ctk.CTkComboBox):
+                self.edit_model.configure(values=get_provider_model_candidates("amivoice_bedrock"))
+        elif prov == "google_ai_studio":
+            self.lbl_region_title.grid_remove()
+            self.combo_region.grid_remove()
+            self.lbl_auth_type.configure(text="APIキー認証", text_color="#1565c0")
+            if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
+                self.lbl_adc_action_title.grid_remove()
+                self.adc_action_frame.grid_remove()
+            self.lbl_project_title.grid_remove()
+            self.project_frame.grid_remove()
+            self.lbl_apikey_title.grid()
+            self.edit_apikey.grid()
+            self._set_two_stage_widgets_visible(False)
+            if hasattr(self, "edit_model") and isinstance(self.edit_model, ctk.CTkComboBox):
+                self.edit_model.configure(values=get_provider_model_candidates("google_ai_studio"))
+        else:  # vertex_ai
+            self.lbl_region_title.grid()
+            self.combo_region.grid()
+            if env == "PRODUCTION":
+                self.combo_region.configure(
+                    values=[REGION_LABEL_VERTEX_TOKYO, REGION_LABEL_VERTEX_OSAKA],
+                    state="readonly",
+                )
+                if reset_region or "ap-northeast-1" in str(self.combo_region.get()):
+                    self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
+            else:
+                self.combo_region.configure(
+                    values=[
+                        REGION_LABEL_VERTEX_TOKYO,
+                        REGION_LABEL_VERTEX_OSAKA,
+                        REGION_LABEL_VERTEX_GLOBAL,
+                    ],
+                    state="normal",
+                )
+                if reset_region or "ap-northeast-1" in str(self.combo_region.get()):
+                    self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
             self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color="#2e7d32")
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid()
@@ -1555,43 +1759,122 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.project_frame.grid()
             self.lbl_apikey_title.grid_remove()
             self.edit_apikey.grid_remove()
+            self._set_two_stage_widgets_visible(False)
             if hasattr(self, "edit_model") and isinstance(self.edit_model, ctk.CTkComboBox):
                 self.edit_model.configure(values=get_provider_model_candidates("vertex_ai"))
+
+    def _on_env_changed(self, choice, reset_region=True):
+        if "本番環境" in choice or choice == "PRODUCTION":
+            is_prod = True
+            new_env = "PRODUCTION"
+        elif "テスト環境" in choice or choice == "TEST":
+            is_prod = False
+            new_env = "TEST"
+        else:
+            is_prod = False
+            new_env = choice.strip() if choice else "UNCONFIGURED"
+
+        # メモリ上の選択中プロファイルへ即時反映 (未保存状態のまま維持)
+        idx = getattr(self, "current_profile_index", None)
+        if idx is None:
+            idx = self._get_selected_index()
+        old_env = None
+        current_prov = "vertex_ai" if is_prod else "google_ai_studio"
+        if idx is not None and 0 <= idx < len(self.profiles):
+            p = self.profiles[idx]
+            old_env = p.get("environment")
+            old_prov = p.get("provider", "google_ai_studio")
+            p["environment"] = new_env
+            if is_prod:
+                if old_prov == "amivoice_bedrock":
+                    current_prov = "amivoice_bedrock"
+                    p["provider"] = "amivoice_bedrock"
+                    p["auth_type"] = "dual_api_key"
+                    p["region"] = "ap-northeast-1"
+                    if not p.get("credential_ref"):
+                        p["credential_ref"] = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+                    p.setdefault("stt_engine", DEFAULT_AMIVOICE_ENGINE)
+                    p.setdefault("diarization_enabled", True)
+                else:
+                    current_prov = "vertex_ai"
+                    p["provider"] = "vertex_ai"
+                    p["auth_type"] = "adc"
+                    if not p.get("region") or p.get("region") == "ap-northeast-1":
+                        p["region"] = "asia-northeast1"
+            else:
+                if old_prov in ("google_ai_studio", "vertex_ai", "amivoice_bedrock"):
+                    current_prov = old_prov
+                else:
+                    current_prov = self._resolve_provider_from_choice(
+                        self.combo_provider.get() if hasattr(self, "combo_provider") and self.combo_provider else "",
+                        new_env,
+                    )
+        else:
+            current_prov = self._resolve_provider_from_choice(
+                self.combo_provider.get() if hasattr(self, "combo_provider") and self.combo_provider else "",
+                new_env,
+            )
+
+        if is_prod:
+            self.lbl_provider_fixed.grid_remove()
+            self.combo_provider.grid(row=0, column=0, sticky="ew")
+            try:
+                self.combo_provider.configure(
+                    values=[PROVIDER_LABEL_AMIVOICE_BEDROCK, PROVIDER_LABEL_VERTEX_PROD]
+                )
+            except Exception:
+                pass
+            self.combo_provider.set(self._provider_to_display_label(current_prov, "PRODUCTION"))
+            self._apply_provider_widgets(current_prov, env="PRODUCTION", reset_region=reset_region)
         else:
             self.lbl_provider_fixed.grid_remove()
             self.combo_provider.grid(row=0, column=0, sticky="ew")
-            # テスト環境: 自由入力許可（東京、大阪、グローバルの順）
-            self.combo_region.configure(
-                values=[
-                    "asia-northeast1 (東京) [本番推奨・国内限定]",
-                    "asia-northeast2 (大阪) [国内・現在Gemini未提供]",
-                    "global (グローバル) [TEST専用・自動負荷分散]",
-                ],
-                state="normal",
-            )
-            self._on_provider_changed(self.combo_provider.get())
+            try:
+                self.combo_provider.configure(
+                    values=[
+                        PROVIDER_LABEL_AI_STUDIO,
+                        PROVIDER_LABEL_VERTEX_TEST,
+                        PROVIDER_LABEL_AMIVOICE_BEDROCK,
+                    ]
+                )
+            except Exception:
+                pass
+            # モックテスト互換: combo_provider.get() が有効なTESTプロバイダーを示していれば尊重
+            raw_prov_choice = self.combo_provider.get() if hasattr(self, "combo_provider") and self.combo_provider else ""
+            if reset_region:
+                self.combo_provider.set(self._provider_to_display_label(current_prov, new_env))
+            else:
+                current_prov = self._resolve_provider_from_choice(raw_prov_choice, new_env, fallback_provider=current_prov)
+            self._apply_provider_widgets(current_prov, env=new_env, reset_region=reset_region)
 
         # ユーザーによるGUI環境切り替え時のみモデルを適切に更新（フォームロード時 reset_region=False は除外）
         if reset_region and hasattr(self, "edit_model") and self.edit_model:
             cur_model = self.edit_model.get().strip()
-            old_default = None
-            if old_env in ("TEST", "PRODUCTION"):
-                try:
-                    old_default = get_default_model_for_env(old_env)
-                except ValueError:
-                    pass
-
-            # モデル欄が空、または「変更前環境のデフォルト値」のままだった場合のみ新環境デフォルトへ更新
-            # UNCONFIGURED や未知の環境ではデフォルトモデルを暗黙に割り当てない
-            if new_env in ("TEST", "PRODUCTION") and (not cur_model or (old_default and cur_model == old_default)):
-                try:
-                    new_default = get_default_model_for_env(new_env)
+            if current_prov == "amivoice_bedrock":
+                if not cur_model:
                     self.edit_model.delete(0, "end")
-                    self.edit_model.insert(0, new_default)
+                    self.edit_model.insert(0, DEFAULT_BEDROCK_MODEL)
                     if idx is not None and 0 <= idx < len(self.profiles):
-                        self.profiles[idx]["model"] = new_default
-                except ValueError:
-                    pass
+                        self.profiles[idx]["model"] = DEFAULT_BEDROCK_MODEL
+            else:
+                old_default = None
+                if old_env in ("TEST", "PRODUCTION"):
+                    try:
+                        old_default = get_default_model_for_env(old_env)
+                    except ValueError:
+                        pass
+
+                # モデル欄が空、または「変更前環境のデフォルト値」のままだった場合のみ新環境デフォルトへ更新
+                # UNCONFIGURED や未知の環境ではデフォルトモデルを暗黙に割り当てない
+                if new_env in ("TEST", "PRODUCTION") and (not cur_model or (old_default and cur_model == old_default)):
+                    try:
+                        new_default = get_default_model_for_env(new_env)
+                        self.edit_model.delete(0, "end")
+                        self.edit_model.insert(0, new_default)
+                        if idx is not None and 0 <= idx < len(self.profiles):
+                            self.profiles[idx]["model"] = new_default
+                    except ValueError:
+                        pass
 
         self._update_status_display_for_current()
         self._update_activate_button_state()
@@ -1605,49 +1888,62 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         else:
             env = env_choice.strip() if env_choice else "UNCONFIGURED"
 
+        idx = getattr(self, "current_profile_index", None)
+        if idx is None:
+            idx = self._get_selected_index()
+        old_prov = ""
+        if idx is not None and 0 <= idx < len(self.profiles):
+            old_prov = self.profiles[idx].get("provider", "")
+
+        new_prov = self._resolve_provider_from_choice(choice, env, fallback_provider=old_prov)
+
         try:
             default_model = get_default_model_for_env(env)
         except ValueError:
             default_model = ""
 
-        if choice == "Google AI Studio":
-            self.lbl_region_title.grid_remove()
-            self.combo_region.grid_remove()
-            self.lbl_auth_type.configure(text="APIキー認証", text_color="#1565c0")
-            if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
-                self.lbl_adc_action_title.grid_remove()
-                self.adc_action_frame.grid_remove()
-            self.lbl_project_title.grid_remove()
-            self.project_frame.grid_remove()
-            self.lbl_apikey_title.grid()
-            self.edit_apikey.grid()
+        # メモリ上の選択中プロファイルへ即時反映
+        if idx is not None and 0 <= idx < len(self.profiles):
+            p = self.profiles[idx]
+            p["provider"] = new_prov
+            if new_prov == "amivoice_bedrock":
+                p["auth_type"] = "dual_api_key"
+                p["region"] = "ap-northeast-1"
+                if not p.get("credential_ref"):
+                    p["credential_ref"] = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+                p.setdefault("stt_engine", DEFAULT_AMIVOICE_ENGINE)
+                p.setdefault("diarization_enabled", True)
+            elif new_prov == "vertex_ai":
+                p["auth_type"] = "adc"
+                if not p.get("region") or p.get("region") == "ap-northeast-1":
+                    p["region"] = "asia-northeast1"
+            else:
+                p["auth_type"] = "api_key"
+                p["region"] = ""
+                if not p.get("credential_ref"):
+                    p["credential_ref"] = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
 
-            if hasattr(self, "edit_model") and isinstance(self.edit_model, ctk.CTkComboBox):
-                self.edit_model.configure(values=get_provider_model_candidates("google_ai_studio"))
+            if old_prov and old_prov != new_prov and p.get("api_verification_status") in ("verified", "failed"):
+                p["api_verification_status"] = "unverified"
+                p["last_actual_model"] = ""
+                p["model_match_status"] = ""
+                p.pop("last_latency", None)
 
-            cur_model = self.edit_model.get().strip() if hasattr(self, "edit_model") and self.edit_model else ""
-            if not cur_model and default_model and hasattr(self, "edit_model") and self.edit_model:
+        self._apply_provider_widgets(new_prov, env=env, reset_region=(old_prov != new_prov))
+
+        cur_model = self.edit_model.get().strip() if hasattr(self, "edit_model") and self.edit_model else ""
+        if new_prov == "amivoice_bedrock":
+            if (not cur_model or not cur_model.startswith("jp.")) and hasattr(self, "edit_model") and self.edit_model:
+                self.edit_model.delete(0, "end")
+                self.edit_model.insert(0, DEFAULT_BEDROCK_MODEL)
+                if idx is not None and 0 <= idx < len(self.profiles):
+                    self.profiles[idx]["model"] = DEFAULT_BEDROCK_MODEL
+        else:
+            if (not cur_model or cur_model.startswith("jp.")) and default_model and hasattr(self, "edit_model") and self.edit_model:
                 self.edit_model.delete(0, "end")
                 self.edit_model.insert(0, default_model)
-        else:  # Vertex AI
-            self.lbl_region_title.grid()
-            self.combo_region.grid()
-            self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color="#2e7d32")
-            if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
-                self.lbl_adc_action_title.grid()
-                self.adc_action_frame.grid()
-            self.lbl_project_title.grid()
-            self.project_frame.grid()
-            self.lbl_apikey_title.grid_remove()
-            self.edit_apikey.grid_remove()
-
-            if hasattr(self, "edit_model") and isinstance(self.edit_model, ctk.CTkComboBox):
-                self.edit_model.configure(values=get_provider_model_candidates("vertex_ai"))
-
-            cur_model = self.edit_model.get().strip() if hasattr(self, "edit_model") and self.edit_model else ""
-            if not cur_model and default_model and hasattr(self, "edit_model") and self.edit_model:
-                self.edit_model.delete(0, "end")
-                self.edit_model.insert(0, default_model)
+                if idx is not None and 0 <= idx < len(self.profiles):
+                    self.profiles[idx]["model"] = default_model
 
         self._update_status_display_for_current()
 
@@ -1736,6 +2032,57 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         col = self._get_status_color(p)
         self.profile_listbox.itemconfig(idx, fg=col)
 
+    def _on_dual_apikey_changed(self, slot: CredentialSlot, entry_widget):
+        """AmiVoice / Bedrock 2鍵スロット入力変更ハンドラ"""
+        idx = getattr(self, "current_profile_index", None)
+        if idx is None:
+            idx = self._get_selected_index()
+        if idx is None or idx < 0 or idx >= len(self.profiles):
+            return
+        p = self.profiles[idx]
+        ref = p.get("credential_ref")
+        if not ref:
+            ref = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+            p["credential_ref"] = ref
+        acct = ProfileCredentialStore.account_name(ref, slot)
+        text = entry_widget.get().strip() if entry_widget is not None else ""
+
+        if text:
+            self.pending_api_keys[acct] = text
+            PrivacySanitizingFilter.register_secret(text)
+            p["api_verification_status"] = "unverified"
+            p.pop("last_latency", None)
+        else:
+            self.pending_api_keys.pop(acct, None)
+            has_stt, has_llm = self._has_dual_keys(ref)
+            if not (has_stt and has_llm):
+                p["api_verification_status"] = "unset"
+                p.pop("last_latency", None)
+
+        self._update_status_display_for_current()
+        if hasattr(self, "profile_listbox") and self.profile_listbox:
+            try:
+                col = self._get_status_color(p)
+                self.profile_listbox.itemconfig(idx, fg=col)
+            except Exception:
+                pass
+
+    def _on_stt_apikey_text_changed(self, event=None):
+        self._on_dual_apikey_changed(CredentialSlot.STT, getattr(self, "edit_stt_apikey", None))
+
+    def _on_llm_apikey_text_changed(self, event=None):
+        self._on_dual_apikey_changed(CredentialSlot.LLM, getattr(self, "edit_llm_apikey", None))
+
+    def _on_diarize_changed(self):
+        idx = getattr(self, "current_profile_index", None)
+        if idx is None:
+            idx = self._get_selected_index()
+        if idx is None or idx < 0 or idx >= len(self.profiles):
+            return
+        var = getattr(self, "diarize_var", None)
+        if var is not None:
+            self.profiles[idx]["diarization_enabled"] = bool(var.get())
+
     def _update_status_display_for_current(self):
         idx = getattr(self, "current_profile_index", None)
         if idx is None:
@@ -1745,11 +2092,67 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         p = self.profiles[idx]
         status = p.get("api_verification_status", "unset")
         env = "PRODUCTION" if "本番環境" in self.combo_env.get() else "TEST"
-        prov = "vertex_ai" if (env == "PRODUCTION" or self.combo_provider.get() == "Vertex AI") else "google_ai_studio"
+        prov = self._resolve_provider_from_choice(
+            self.combo_provider.get() if hasattr(self, "combo_provider") and self.combo_provider else "",
+            env,
+            fallback_provider=p.get("provider", ""),
+        )
 
         latency_str = f" / 応答{p['last_latency']}" if p.get("last_latency") else ""
         match_status = p.get("model_match_status", "")
         actual_model = p.get("last_actual_model", "")
+
+        if prov == "amivoice_bedrock":
+            ref = p.get("credential_ref")
+            has_stt, has_llm = self._has_dual_keys(ref)
+            edit_stt = getattr(self, "edit_stt_apikey", None)
+            edit_llm = getattr(self, "edit_llm_apikey", None)
+            if edit_stt is not None:
+                try:
+                    edit_stt.configure(
+                        placeholder_text="[登録済] 変更時のみ入力" if has_stt else "AmiVoice APIキー (APPKEY) を入力してください"
+                    )
+                except Exception:
+                    pass
+            if edit_llm is not None:
+                try:
+                    edit_llm.configure(
+                        placeholder_text="[登録済] 変更時のみ入力" if has_llm else "Amazon Bedrock APIキー（短期12時間 / 長期 共通）"
+                    )
+                except Exception:
+                    pass
+
+            if not (has_stt and has_llm):
+                missing_parts = []
+                if not has_stt:
+                    missing_parts.append("AmiVoice")
+                if not has_llm:
+                    missing_parts.append("Bedrock")
+                missing_str = "・".join(missing_parts)
+                self._draw_api_status_dot("#9e9e9e")
+                self.lbl_api_status.configure(
+                    text=f"未設定 ({missing_str} のAPIキーを入力してください)",
+                    text_color="#757575",
+                )
+            elif status == "verified":
+                self._draw_api_status_dot("#2e7d32")
+                self.lbl_api_status.configure(
+                    text=f"接続テスト成功 (AmiVoice + Bedrock 国内ZDR{latency_str})",
+                    text_color="#2e7d32",
+                )
+            elif status == "failed":
+                self._draw_api_status_dot("#c62828")
+                self.lbl_api_status.configure(
+                    text="接続テスト失敗 (APIキー期限切れ・権限または設定エラー)",
+                    text_color="#c62828",
+                )
+            else:
+                self._draw_api_status_dot("#f57f17")
+                self.lbl_api_status.configure(
+                    text="未検証 (「接続テスト」を行ってください)",
+                    text_color="#f57f17",
+                )
+            return
         if prov == "vertex_ai":
             proj = self.edit_project.get().strip() or p.get("project_id", "").strip()
             if not proj:
@@ -1876,6 +2279,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 self.edit_project.delete(0, "end")
             if hasattr(self, "edit_apikey") and self.edit_apikey:
                 self.edit_apikey.delete(0, "end")
+            if getattr(self, "edit_stt_apikey", None):
+                self.edit_stt_apikey.delete(0, "end")
+            if getattr(self, "edit_llm_apikey", None):
+                self.edit_llm_apikey.delete(0, "end")
             if hasattr(self, "lbl_api_status") and self.lbl_api_status:
                 self.lbl_api_status.configure(text="プロファイルなし", text_color="#757575")
 
@@ -1904,47 +2311,72 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         self.current_profile_index = index
         env = p.get("environment", "TEST")
-        if env == "PRODUCTION":
-            self.combo_env.set("本番環境 (Vertex AI 国内限定)")
-            self.combo_region.configure(
-                values=[
-                    "asia-northeast1 (東京) [本番推奨・国内限定]",
-                    "asia-northeast2 (大阪) [国内・現在Gemini未提供]",
-                ],
-                state="readonly",
-            )
-            reg = p.get("region", "asia-northeast1")
-            if "asia-northeast2" in reg:
-                self.combo_region.set("asia-northeast2 (大阪) [国内・現在Gemini未提供]")
-            else:
-                self.combo_region.set("asia-northeast1 (東京) [本番推奨・国内限定]")
-        else:
-            self.combo_env.set("テスト環境 (実験・プロンプト検証)")
-            self.combo_region.configure(
-                values=[
-                    "asia-northeast1 (東京) [本番推奨・国内限定]",
-                    "asia-northeast2 (大阪) [国内・現在Gemini未提供]",
-                    "global (グローバル) [TEST専用・自動負荷分散]",
-                ],
-                state="normal",
-            )
-            reg = p.get("region", "")
-            if "asia-northeast2" in reg:
-                self.combo_region.set("asia-northeast2 (大阪) [国内・現在Gemini未提供]")
-            elif "asia-northeast1" in reg:
-                self.combo_region.set("asia-northeast1 (東京) [本番推奨・国内限定]")
-            elif "global" in reg.lower():
-                self.combo_region.set("global (グローバル) [TEST専用・自動負荷分散]")
-            elif reg:
-                self.combo_region.set(reg)
-            else:
-                self.combo_region.set("asia-northeast1 (東京) [本番推奨・国内限定]")
-
         prov = p.get("provider", "google_ai_studio" if env == "TEST" else "vertex_ai")
-        if prov == "vertex_ai":
-            self.combo_provider.set("Vertex AI")
+
+        if env == "PRODUCTION":
+            self.combo_env.set(ENV_LABEL_PROD)
+            try:
+                self.combo_provider.configure(
+                    values=[PROVIDER_LABEL_AMIVOICE_BEDROCK, PROVIDER_LABEL_VERTEX_PROD]
+                )
+            except Exception:
+                pass
+            self.combo_provider.set(self._provider_to_display_label(prov, "PRODUCTION"))
+            if prov == "amivoice_bedrock":
+                self.combo_region.configure(
+                    values=[REGION_LABEL_BEDROCK_TOKYO],
+                    state="readonly",
+                )
+                self.combo_region.set(REGION_LABEL_BEDROCK_TOKYO)
+            else:
+                self.combo_region.configure(
+                    values=[REGION_LABEL_VERTEX_TOKYO, REGION_LABEL_VERTEX_OSAKA],
+                    state="readonly",
+                )
+                reg = p.get("region", "asia-northeast1")
+                if "asia-northeast2" in reg:
+                    self.combo_region.set(REGION_LABEL_VERTEX_OSAKA)
+                else:
+                    self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
         else:
-            self.combo_provider.set("Google AI Studio")
+            self.combo_env.set(ENV_LABEL_TEST)
+            try:
+                self.combo_provider.configure(
+                    values=[
+                        PROVIDER_LABEL_AI_STUDIO,
+                        PROVIDER_LABEL_VERTEX_TEST,
+                        PROVIDER_LABEL_AMIVOICE_BEDROCK,
+                    ]
+                )
+            except Exception:
+                pass
+            self.combo_provider.set(self._provider_to_display_label(prov, "TEST"))
+            if prov == "amivoice_bedrock":
+                self.combo_region.configure(
+                    values=[REGION_LABEL_BEDROCK_TOKYO],
+                    state="readonly",
+                )
+                self.combo_region.set(REGION_LABEL_BEDROCK_TOKYO)
+            else:
+                self.combo_region.configure(
+                    values=[
+                        REGION_LABEL_VERTEX_TOKYO,
+                        REGION_LABEL_VERTEX_OSAKA,
+                        REGION_LABEL_VERTEX_GLOBAL,
+                    ],
+                    state="normal",
+                )
+                reg = p.get("region", "")
+                if "asia-northeast2" in reg:
+                    self.combo_region.set(REGION_LABEL_VERTEX_OSAKA)
+                elif "asia-northeast1" in reg:
+                    self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
+                elif "global" in reg.lower():
+                    self.combo_region.set(REGION_LABEL_VERTEX_GLOBAL)
+                elif reg:
+                    self.combo_region.set(reg)
+                else:
+                    self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
 
         self._on_env_changed(self.combo_env.get(), reset_region=False)
 
@@ -1954,25 +2386,59 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_project.delete(0, "end")
         self.edit_project.insert(0, p.get("project_id", ""))
 
-        self.edit_apikey.delete(0, "end")
+        def _set_secret_entry(entry_w, val: str | None):
+            if entry_w is None:
+                return
+            entry_w.delete(0, "end")
+            if val:
+                if hasattr(entry_w, "_deactivate_placeholder"):
+                    try:
+                        entry_w._deactivate_placeholder()
+                    except Exception:
+                        pass
+                try:
+                    entry_w.configure(show="*")
+                except Exception:
+                    pass
+                entry_w.insert(0, val)
+                inner = getattr(entry_w, "_entry", None)
+                if inner is not None:
+                    try:
+                        inner.configure(show="*")
+                    except Exception:
+                        pass
+
         ref = p.get("credential_ref")
-        if ref and ref in self.pending_api_keys:
-            self.edit_apikey.insert(0, self.pending_api_keys[ref])
+        _set_secret_entry(self.edit_apikey, self.pending_api_keys.get(ref) if ref else None)
+
+        edit_stt = getattr(self, "edit_stt_apikey", None)
+        edit_llm = getattr(self, "edit_llm_apikey", None)
+        stt_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.STT) if ref else ""
+        llm_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.LLM) if ref else ""
+        _set_secret_entry(edit_stt, self.pending_api_keys.get(stt_acct) if stt_acct else None)
+        _set_secret_entry(edit_llm, self.pending_api_keys.get(llm_acct) if llm_acct else None)
+        diarize_var = getattr(self, "diarize_var", None)
+        if diarize_var is not None:
+            diarize_var.set(bool(p.get("diarization_enabled", True)))
 
         # フォーム各欄（project, apikey等）のロード後にステータス表示およびプレースホルダーを最新プロファイル内容に同期
         self._update_status_display_for_current()
 
         # CustomTkinter (v5.x) CTkEntryプレースホルダーの確実な再活性化 (課題B)
-        # delete(0, "end") 実行時に内部状態 _is_focused=True が残っていると、Tkinter Entryが空でも
-        # CTkEntry.delete() による _activate_placeholder() がスキップされ空白表示となる既知挙動への対策。
-        # 公開API configure(placeholder_text=...) の呼び出し後、万一未活性状態であれば安全に _entry_focus_out() を呼び出して表示を確立する。
-        if not (ref and ref in self.pending_api_keys):
-            if hasattr(self.edit_apikey, "_placeholder_text_active") and not self.edit_apikey._placeholder_text_active:
-                if hasattr(self.edit_apikey, "_entry_focus_out"):
-                    try:
-                        self.edit_apikey._entry_focus_out()
-                    except Exception:
-                        pass
+        for entry_w, pending_k in (
+            (self.edit_apikey, ref),
+            (edit_stt, stt_acct),
+            (edit_llm, llm_acct),
+        ):
+            if entry_w is None:
+                continue
+            if not (pending_k and pending_k in self.pending_api_keys):
+                if hasattr(entry_w, "_placeholder_text_active") and not entry_w._placeholder_text_active:
+                    if hasattr(entry_w, "_entry_focus_out"):
+                        try:
+                            entry_w._entry_focus_out()
+                        except Exception:
+                            pass
 
     def _sync_form_into_current_profile(self):
         idx = getattr(self, "current_profile_index", None)
@@ -1994,18 +2460,28 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         else:
             env = raw_env.strip() if raw_env else "UNCONFIGURED"
 
-        if env == "PRODUCTION":
-            prov = "vertex_ai"
-            auth = "adc"
-            reg = self._get_current_region_code()
-            cred_ref = ""
-            project_id = self.edit_project.get().strip()
-        elif env == "TEST":
-            prov = "vertex_ai" if self.combo_provider.get() == "Vertex AI" else "google_ai_studio"
-            auth = "adc" if prov == "vertex_ai" else "api_key"
-            reg = self._get_current_region_code() if prov == "vertex_ai" else ""
-            cred_ref = old.get("credential_ref") or f"cred_{old.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
-            project_id = self.edit_project.get().strip() if prov == "vertex_ai" else ""
+        raw_prov_choice = self.combo_provider.get() if hasattr(self, "combo_provider") and self.combo_provider else ""
+        if env in ("PRODUCTION", "TEST"):
+            prov = self._resolve_provider_from_choice(
+                raw_prov_choice,
+                env,
+                fallback_provider=old.get("provider", ""),
+            )
+            if prov == "amivoice_bedrock":
+                auth = "dual_api_key"
+                reg = "ap-northeast-1"
+                cred_ref = old.get("credential_ref") or f"cred_{old.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+                project_id = ""
+            elif prov == "vertex_ai":
+                auth = "adc"
+                reg = self._get_current_region_code()
+                cred_ref = "" if env == "PRODUCTION" else (old.get("credential_ref") or f"cred_{old.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}")
+                project_id = self.edit_project.get().strip()
+            else:
+                auth = "api_key"
+                reg = ""
+                cred_ref = old.get("credential_ref") or f"cred_{old.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+                project_id = ""
         else:
             prov = old.get("provider", "")
             auth = old.get("auth_type", "")
@@ -2015,7 +2491,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         model = self.edit_model.get().strip()
         if not model:
-            if env in ("TEST", "PRODUCTION"):
+            if prov == "amivoice_bedrock":
+                model = DEFAULT_BEDROCK_MODEL
+                self.edit_model.delete(0, "end")
+                self.edit_model.insert(0, model)
+            elif env in ("TEST", "PRODUCTION"):
                 try:
                     model = get_default_model_for_env(env)
                     self.edit_model.delete(0, "end")
@@ -2048,10 +2528,29 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         old["credential_ref"] = cred_ref
         old["project_id"] = project_id
 
-        # 入力中のAPIキーがあればバッファ
-        key_text = self.edit_apikey.get().strip()
-        if key_text and prov == "google_ai_studio":
-            self.pending_api_keys[cred_ref] = key_text
+        if prov == "amivoice_bedrock":
+            old["stt_engine"] = old.get("stt_engine") or DEFAULT_AMIVOICE_ENGINE
+            diarize_var = getattr(self, "diarize_var", None)
+            if diarize_var is not None:
+                old["diarization_enabled"] = bool(diarize_var.get())
+            else:
+                old.setdefault("diarization_enabled", True)
+
+            edit_stt = getattr(self, "edit_stt_apikey", None)
+            edit_llm = getattr(self, "edit_llm_apikey", None)
+            if edit_stt is not None:
+                stt_text = edit_stt.get().strip()
+                if stt_text:
+                    self.pending_api_keys[ProfileCredentialStore.account_name(cred_ref, CredentialSlot.STT)] = stt_text
+            if edit_llm is not None:
+                llm_text = edit_llm.get().strip()
+                if llm_text:
+                    self.pending_api_keys[ProfileCredentialStore.account_name(cred_ref, CredentialSlot.LLM)] = llm_text
+        else:
+            # 入力中のAPIキーがあればバッファ
+            key_text = self.edit_apikey.get().strip()
+            if key_text and prov == "google_ai_studio":
+                self.pending_api_keys[cred_ref] = key_text
 
     # ------------------------------------------------------------------
     # ボタンアクション
@@ -2099,15 +2598,30 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 元プロファイルのキーがあれば複製側へバッファ
         src_ref = source.get("credential_ref")
         if src_ref:
-            if src_ref in self.pending_api_keys:
-                self.pending_api_keys[new_cred_ref] = self.pending_api_keys[src_ref]
+            store = ProfileCredentialStore(keyring_module=keyring)
+            if source.get("provider") == "amivoice_bedrock":
+                for slot in (CredentialSlot.STT, CredentialSlot.LLM):
+                    src_acct = ProfileCredentialStore.account_name(src_ref, slot)
+                    dst_acct = ProfileCredentialStore.account_name(new_cred_ref, slot)
+                    if src_acct in self.pending_api_keys:
+                        self.pending_api_keys[dst_acct] = self.pending_api_keys[src_acct]
+                    else:
+                        try:
+                            existing_key = store.get_account_secret(src_acct)
+                            if existing_key:
+                                self.pending_api_keys[dst_acct] = existing_key
+                        except Exception:
+                            pass
             else:
-                try:
-                    existing_key = keyring.get_password(get_keyring_service_name(), src_ref)
-                    if existing_key:
-                        self.pending_api_keys[new_cred_ref] = existing_key
-                except Exception:
-                    pass
+                if src_ref in self.pending_api_keys:
+                    self.pending_api_keys[new_cred_ref] = self.pending_api_keys[src_ref]
+                else:
+                    try:
+                        existing_key = store.get_account_secret(src_ref)
+                        if existing_key:
+                            self.pending_api_keys[new_cred_ref] = existing_key
+                    except Exception:
+                        pass
 
         self.profiles.append(cloned)
         self._refresh_profile_list(selected_row=len(self.profiles) - 1)
@@ -2128,6 +2642,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         was_active = bool(p.get("is_active"))
         ref = p.get("credential_ref")
+        was_two_stage = is_two_stage_profile(p)
         self.profiles.pop(idx)
 
         # アクティブプロファイル削除時の挙動: 残存プロファイルを自動アクティブ化せず、全プロファイルを非アクティブにする
@@ -2138,9 +2653,15 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 資格情報安全保護: 他のプロファイルが同じ credential_ref を参照していないか確認
         remaining_refs = {other_p.get("credential_ref") for other_p in self.profiles if other_p.get("credential_ref")}
         if ref and ref not in remaining_refs:
-            self.pending_delete_credentials.add(ref)
-            if ref in self.pending_api_keys:
-                del self.pending_api_keys[ref]
+            if was_two_stage:
+                for slot in (CredentialSlot.STT, CredentialSlot.LLM):
+                    acct = ProfileCredentialStore.account_name(ref, slot)
+                    self.pending_delete_credentials.add(acct)
+                    self.pending_api_keys.pop(acct, None)
+            else:
+                self.pending_delete_credentials.add(ref)
+                if ref in self.pending_api_keys:
+                    del self.pending_api_keys[ref]
 
         new_idx = min(idx, len(self.profiles) - 1) if self.profiles else None
         self._refresh_profile_list(selected_row=new_idx)
@@ -2428,17 +2949,23 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if logger:
                 logger.warning(f"ADC認証状態のディスク限定更新に失敗しました: {e}")
 
+    @staticmethod
+    def _is_adc_affected_profile(p: dict) -> bool:
+        """ADC認証解除で失効対象となるプロファイルかを判定する（AmiVoice+Bedrock 等の非ADC型は除外）"""
+        if not isinstance(p, dict) or is_two_stage_profile(p):
+            return False
+        return (p.get("environment") == "PRODUCTION") or is_adc_profile(p)
+
     def _invalidate_all_prod_profiles_to_unverified(self) -> bool:
-        """ADC認証解除の成功に伴い、全PRODプロファイルの verified 状態を安全に unverified に失効させる。
-        TESTプロファイルには一切影響を与えない。
+        """ADC認証解除の成功に伴い、全ADC対象PRODプロファイルの verified 状態を安全に unverified に失効させる。
+        TESTプロファイルおよび非ADC型プロファイル（AmiVoice+Bedrock等）には影響を与えない。
         【ISSUE-A04】未保存のフォーム編集内容を永続化させないため、全プロファイル保存 (save_profiles(self.profiles)) は絶対に行わない。
         """
-        # 1. メモリ上の全PRODプロファイルを unverified に更新
+        # 1. メモリ上の全ADC対象PRODプロファイルを unverified に更新
         for p in self.profiles:
             if not isinstance(p, dict):
                 continue
-            is_prod = (p.get("environment") == "PRODUCTION") or is_adc_profile(p)
-            if is_prod:
+            if self._is_adc_affected_profile(p):
                 p["api_verification_status"] = "unverified"
                 if "last_latency" in p:
                     del p["last_latency"]
@@ -2448,10 +2975,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         if cur_idx is None:
             cur_idx = self._get_selected_index()
 
-        # 画面に表示中のプロファイルがPRODまたはADCの場合、右ペイン詳細表示を更新
+        # 画面に表示中のプロファイルがADC対象の場合、右ペイン詳細表示を更新
         if cur_idx is not None and 0 <= cur_idx < len(self.profiles):
             cur_p = self.profiles[cur_idx]
-            if isinstance(cur_p, dict) and ((cur_p.get("environment") == "PRODUCTION") or is_adc_profile(cur_p)):
+            if self._is_adc_affected_profile(cur_p):
                 if hasattr(self, "_update_status_display_for_current"):
                     try:
                         self._update_status_display_for_current()
@@ -2530,8 +3057,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             for disk_p in saved_profiles:
                 if not isinstance(disk_p, dict):
                     continue
-                is_prod = (disk_p.get("environment") == "PRODUCTION") or is_adc_profile(disk_p)
-                if is_prod:
+                if self._is_adc_affected_profile(disk_p):
                     disk_p["api_verification_status"] = status
                     if "last_latency" in disk_p:
                         del disk_p["last_latency"]
@@ -2551,12 +3077,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 if hasattr(self, "initial_profiles_json") and self.initial_profiles_json:
                     init_list = json.loads(self.initial_profiles_json)
                     for init_p in init_list:
-                        if isinstance(init_p, dict):
-                            is_prod = (init_p.get("environment") == "PRODUCTION") or is_adc_profile(init_p)
-                            if is_prod:
-                                init_p["api_verification_status"] = status
-                                if "last_latency" in init_p:
-                                    del init_p["last_latency"]
+                        if self._is_adc_affected_profile(init_p):
+                            init_p["api_verification_status"] = status
+                            if "last_latency" in init_p:
+                                del init_p["last_latency"]
                     self.initial_profiles_json = json.dumps(init_list, sort_keys=True)
             except Exception:
                 pass
@@ -2863,6 +3387,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         # 入力事前検証
         entered_key = self.pending_api_keys.get(ref)
+        entered_stt_key = None
+        entered_llm_key = None
         if prov == "google_ai_studio":
             saved_key = None
             if not entered_key and ref:
@@ -2890,6 +3416,65 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 self._update_status_display_for_current()
                 return
 
+        elif prov == "amivoice_bedrock":
+            store = ProfileCredentialStore(keyring_module=keyring)
+            stt_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.STT) if ref else ""
+            llm_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.LLM) if ref else ""
+            entered_stt_key = self.pending_api_keys.get(stt_acct) if stt_acct else None
+            entered_llm_key = self.pending_api_keys.get(llm_acct) if llm_acct else None
+
+            saved_stt = None
+            saved_llm = None
+            if not entered_stt_key and stt_acct:
+                try:
+                    saved_stt = store.get_account_secret(stt_acct)
+                except Exception:
+                    pass
+            if not entered_llm_key and llm_acct:
+                try:
+                    saved_llm = store.get_account_secret(llm_acct)
+                except Exception:
+                    pass
+
+            test_stt_key = entered_stt_key or saved_stt
+            test_llm_key = entered_llm_key or saved_llm
+            if not test_stt_key or not test_llm_key:
+                missing_labels = []
+                if not test_stt_key:
+                    missing_labels.append("AmiVoice APIキー")
+                if not test_llm_key:
+                    missing_labels.append("Amazon Bedrock APIキー")
+                messagebox.showerror(
+                    "接続テストエラー",
+                    f"{' および '.join(missing_labels)} が設定されていません。\n"
+                    "両方のAPIキーを入力してから接続テストを実行してください。",
+                )
+                p["api_verification_status"] = "unset"
+                self._update_status_display_for_current()
+                return
+
+            if p.get("region") != "ap-northeast-1":
+                messagebox.showerror(
+                    "接続テストエラー",
+                    f"AmiVoice + Amazon Bedrock のリージョンは東京 (ap-northeast-1) 固定です。指定値: {p.get('region')}",
+                )
+                p["api_verification_status"] = "failed"
+                self._update_status_display_for_current()
+                return
+
+            if not str(p.get("model") or "").strip().startswith("jp."):
+                messagebox.showerror(
+                    "接続テストエラー",
+                    "Amazon Bedrock のモデルは国内推論プロファイル（jp. で始まるモデルID）のみ許可されています。\n"
+                    f"指定値: {p.get('model')}",
+                )
+                p["api_verification_status"] = "failed"
+                self._update_status_display_for_current()
+                return
+
+            PrivacySanitizingFilter.register_secret(test_stt_key)
+            PrivacySanitizingFilter.register_secret(test_llm_key)
+
         # UIのテスト中状態表示 (20秒タイムアウト管理)
         self._is_testing = True
         self._test_start_time = time.perf_counter()
@@ -2908,6 +3493,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 # 20秒 (20000ms) の HTTP タイムアウトを指定
                 if prov == "google_ai_studio" and entered_key:
                     client = AIClient(test_profile, api_key=entered_key, timeout_ms=20000)
+                elif prov == "amivoice_bedrock":
+                    client = AIClient(
+                        test_profile,
+                        stt_api_key=entered_stt_key,
+                        llm_api_key=entered_llm_key,
+                        timeout_ms=20000,
+                    )
                 else:
                     client = AIClient(test_profile, timeout_ms=20000)
 
@@ -3022,7 +3614,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self._refresh_profile_list(selected_row=profile_idx)
 
             env_disp = "本番環境" if profile_dict.get("environment") == "PRODUCTION" else "テスト環境"
-            prov_disp = "Vertex AI" if profile_dict.get("provider") == "vertex_ai" else "Google AI Studio"
+            prov_id = profile_dict.get("provider")
+            if prov_id == "amivoice_bedrock":
+                prov_disp = "AmiVoice (nolog) + Amazon Bedrock"
+            elif prov_id == "vertex_ai":
+                prov_disp = "Vertex AI"
+            else:
+                prov_disp = "Google AI Studio"
             model_disp = profile_dict.get("model", "")
             elapsed_ms = int(elapsed_sec * 1000)
             elapsed_disp = f"{elapsed_ms}ms"
@@ -3044,6 +3642,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     )
                     dialog_title = "接続テスト成功（別モデルで自動処理）"
                 else:
+                    if result.get("stt_verified") and result.get("llm_verified"):
+                        success_msg += "\n・疎通確認済み：AmiVoice (nolog) OK ／ Amazon Bedrock (東京/JP) OK"
                     dialog_title = "接続テスト成功"
             else:
                 success_msg = (
@@ -3088,7 +3688,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 or "Timeout" in err_type
             )
             if status_code == 503:
-                lead_line = "接続テストに失敗しました（Google 側の混雑により一時的に接続できません）。\n"
+                if profile_dict.get("provider") == "amivoice_bedrock":
+                    lead_line = "接続テストに失敗しました（クラウドAI側の混雑により一時的に接続できません）。\n"
+                else:
+                    lead_line = "接続テストに失敗しました（Google 側の混雑により一時的に接続できません）。\n"
             elif is_transient:
                 lead_line = "接続テストに失敗しました（一時的な利用制限またはサーバー障害の可能性があります）。\n"
             else:
@@ -3131,17 +3734,29 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # (2) PRODリージョン国内制限等の厳格検証
         for p in self.profiles:
             if p.get("environment") == "PRODUCTION":
+                prov = p.get("provider", "vertex_ai")
                 reg = p.get("region")
-                if reg not in ("asia-northeast1", "asia-northeast2"):
-                    raise ValueError(
-                        f"本番環境(PRODUCTION)のRegionは国内(東京/大阪)のみ許可されています。\n指定値: {reg}"
-                    )
+                if prov == "amivoice_bedrock":
+                    if reg != "ap-northeast-1":
+                        raise ValueError(
+                            f"本番環境(PRODUCTION)の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。\n指定値: {reg}"
+                        )
+                    model_val = str(p.get("model") or "").strip()
+                    if model_val and not model_val.startswith("jp."):
+                        raise ValueError(
+                            f"本番環境(PRODUCTION)の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。\n指定値: {model_val}"
+                        )
+                else:
+                    if reg not in ("asia-northeast1", "asia-northeast2"):
+                        raise ValueError(
+                            f"本番環境(PRODUCTION)のRegionは国内(東京/大阪)のみ許可されています。\n指定値: {reg}"
+                        )
 
         # 1. APIキー変更時のKeyring credential_ref 再割り当て & ロールバック準備
         # 既存プロファイルのcredential_refに紐づくKeyringパスワードを上書きすると、
         # 後続のprofiles.dat保存が失敗した場合に旧認証情報が喪失するリスクがある。
         # そのため、APIキーが変更された既存プロファイルには新しい credential_ref を採番し、
-        # 保存成功後にのみ旧 credential_ref を削除キューへ投入する。
+        # 保存成功後にのみ旧 credential_ref（単一または :stt/:llm）を削除キューへ投入する。
         initial_refs = set()
         if hasattr(self, "initial_profiles_json") and self.initial_profiles_json:
             try:
@@ -3150,59 +3765,99 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             except Exception:
                 pass
 
-        ref_reassignments = []  # List of tuples: (profile_dict, old_ref, new_ref)
-        registered_new_refs = []  # List of newly registered refs in Keyring for rollback
+        cred_store = ProfileCredentialStore(keyring_module=keyring)
+        ref_reassignments = []  # List of tuples: (profile_dict, old_ref, new_ref, is_two_stage)
+        registered_new_refs = []  # List of newly registered keyring account names (including chunks) for rollback
 
         # pending_api_keys に入っているキーの登録準備
-        keys_to_register = []  # List of tuples: (target_ref, key_val)
+        keys_to_register = []  # List of tuples: (target_account, key_val)
         for p in self.profiles:
             old_ref = p.get("credential_ref")
-            if old_ref and old_ref in self.pending_api_keys:
-                key_val = self.pending_api_keys[old_ref]
-                if key_val:
+            if not old_ref:
+                continue
+
+            if is_two_stage_profile(p):
+                old_stt_acct = ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT)
+                old_llm_acct = ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM)
+                new_stt = self.pending_api_keys.get(old_stt_acct)
+                new_llm = self.pending_api_keys.get(old_llm_acct)
+                if new_stt or new_llm:
                     if old_ref in initial_refs:
-                        # 既存プロファイルのKeyring上書きを回避するため新refを採番
+                        # 既存2段階プロファイル: 新refを採番し、未変更側スロットの既存キーも引き継ぐ
                         new_ref = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
-                        ref_reassignments.append((p, old_ref, new_ref))
-                        keys_to_register.append((new_ref, key_val))
+                        ref_reassignments.append((p, old_ref, new_ref, True))
+
+                        final_stt = new_stt
+                        if not final_stt:
+                            try:
+                                final_stt = cred_store.get_account_secret(old_stt_acct)
+                            except Exception:
+                                final_stt = None
+                        final_llm = new_llm
+                        if not final_llm:
+                            try:
+                                final_llm = cred_store.get_account_secret(old_llm_acct)
+                            except Exception:
+                                final_llm = None
+
+                        if final_stt:
+                            keys_to_register.append((ProfileCredentialStore.account_name(new_ref, CredentialSlot.STT), final_stt))
+                        if final_llm:
+                            keys_to_register.append((ProfileCredentialStore.account_name(new_ref, CredentialSlot.LLM), final_llm))
                     else:
-                        keys_to_register.append((old_ref, key_val))
+                        if new_stt:
+                            keys_to_register.append((old_stt_acct, new_stt))
+                        if new_llm:
+                            keys_to_register.append((old_llm_acct, new_llm))
+            else:
+                if old_ref in self.pending_api_keys:
+                    key_val = self.pending_api_keys[old_ref]
+                    if key_val:
+                        if old_ref in initial_refs:
+                            # 既存プロファイルのKeyring上書きを回避するため新refを採番
+                            new_ref = f"cred_{p.get('id', uuid.uuid4().hex[:8])}_{uuid.uuid4().hex[:4]}"
+                            ref_reassignments.append((p, old_ref, new_ref, False))
+                            keys_to_register.append((new_ref, key_val))
+                        else:
+                            keys_to_register.append((old_ref, key_val))
 
         # 新規作成等で直接 pending_api_keys に登録されているが上記ループで拾われなかったもの
         assigned_targets = {target_ref for target_ref, _ in keys_to_register}
         assigned_old_refs = {item[1] for item in ref_reassignments}
         for p in self.profiles:
+            if is_two_stage_profile(p):
+                continue
             c_ref = p.get("credential_ref")
             if c_ref and c_ref in self.pending_api_keys and c_ref not in assigned_targets and c_ref not in assigned_old_refs:
                 k_val = self.pending_api_keys[c_ref]
                 if k_val:
                     keys_to_register.append((c_ref, k_val))
 
-        # 2. Keyring への登録と profiles.dat 保存（失敗時はロールバック）
+        # 2. Keyring への登録と profiles.dat 保存（長尺キー自動分割対応・失敗時はロールバック）
         try:
             # プロファイル dict の ref を新しい ref に更新
-            for p, old_ref, new_ref in ref_reassignments:
+            for p, old_ref, new_ref, _ in ref_reassignments:
                 p["credential_ref"] = new_ref
 
-            # Keyring へ登録
-            for ref, key in keys_to_register:
-                keyring.set_password(get_keyring_service_name(), ref, key)
-                registered_new_refs.append(ref)
+            # Keyring へ登録（Bedrock短期キー等の長尺キーは CredWrite 2,560B 制限回避のため自動チャンク保存）
+            for acct, key in keys_to_register:
+                written_accts = cred_store.set_account_secret(acct, key)
+                registered_new_refs.extend(written_accts)
 
             # profiles.dat の安全な永続化
             if self.config_manager:
                 self.config_manager.save_profiles(self.profiles)
 
         except Exception as e:
-            # ロールバック: 新規登録したKeyringを削除し、プロファイルのrefを復元
+            # ロールバック: 新規登録したKeyring（全チャンク含む）を削除し、プロファイルのrefを復元
             logger = getattr(self, "logger", None) or setup_logger()
-            for r_ref in registered_new_refs:
+            for r_acct in reversed(registered_new_refs):
                 try:
-                    keyring.delete_password(get_keyring_service_name(), r_ref)
+                    keyring.delete_password(get_keyring_service_name(), r_acct)
                 except Exception as rb_err:
-                    logger.warning(f"ロールバック中のKeyring削除失敗 (ref={r_ref}): {rb_err}")
+                    logger.warning(f"ロールバック中のKeyring削除失敗 (ref={r_acct}): {rb_err}")
 
-            for p, old_ref, new_ref in ref_reassignments:
+            for p, old_ref, new_ref, _ in ref_reassignments:
                 p["credential_ref"] = old_ref
 
             raise e
@@ -3210,18 +3865,27 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 3. profiles.dat 保存成功後のクリーンアップ:
         # (1) 再割り当てされた旧 credential_ref を削除キューに追加
         remaining_refs = {p.get("credential_ref") for p in self.profiles if p.get("credential_ref")}
-        for _, old_ref, _ in ref_reassignments:
-            if old_ref and old_ref not in remaining_refs:
-                self.pending_delete_credentials.add(old_ref)
+        remaining_accounts = set(remaining_refs)
+        for r in remaining_refs:
+            remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.STT))
+            remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.LLM))
 
-        # (2) keyring 削除キューの適用 (残存プロファイルで参照中の ref は保護)
+        for _, old_ref, _, was_two_stage in ref_reassignments:
+            if old_ref and old_ref not in remaining_refs:
+                if was_two_stage:
+                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT))
+                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM))
+                else:
+                    self.pending_delete_credentials.add(old_ref)
+
+        # (2) keyring 削除キューの適用 (残存プロファイルで参照中の ref / account は保護; 分割チャンクも一括削除)
         logger = getattr(self, "logger", None) or setup_logger()
-        for ref in list(self.pending_delete_credentials):
-            if ref not in remaining_refs:
+        for acct in list(self.pending_delete_credentials):
+            if acct not in remaining_accounts:
                 try:
-                    keyring.delete_password(get_keyring_service_name(), ref)
+                    cred_store.delete_account_secret(acct, raise_on_error=True)
                 except Exception as del_err:
-                    logger.warning(f"Keyring credential deletion warning for ref {ref}: {del_err}")
+                    logger.warning(f"Keyring credential deletion warning for ref {acct}: {del_err}")
         self.pending_delete_credentials.clear()
         self.pending_api_keys.clear()
 

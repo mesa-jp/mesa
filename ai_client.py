@@ -10,8 +10,37 @@ from model_catalog import (
     is_temperature_unsupported_api_error,
     resolve_temperature_for_model,
 )
+from providers.amivoice_stt import (
+    AMIVOICE_NOLOG_URL,
+    DEFAULT_AMIVOICE_ENGINE,
+    AmiVoiceSttProvider,
+)
+from providers.base import SoapGenerationRequest, SoapProvider
+from providers.bedrock_llm import (
+    BEDROCK_ALLOWED_REGIONS,
+    DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_REGION,
+    BedrockLlmProvider,
+)
+from providers.credentials import CredentialSlot, ProfileCredentialStore
+from providers.gemini_provider import GeminiSoapProvider
+from providers.two_stage import TwoStageSoapProvider
 
 PROD_ALLOWED_REGIONS = ("asia-northeast1", "asia-northeast2")
+PROD_ALLOWED_BEDROCK_REGIONS = BEDROCK_ALLOWED_REGIONS
+
+
+def is_two_stage_profile(profile_obj) -> bool:
+    """プロファイルが 2 段階型（AmiVoice + Bedrock 等）かどうかを判定する。"""
+    if isinstance(profile_obj, dict):
+        return (
+            profile_obj.get("provider") == "amivoice_bedrock"
+            or profile_obj.get("auth_type") == "dual_api_key"
+        )
+    return (
+        getattr(profile_obj, "provider", None) == "amivoice_bedrock"
+        or getattr(profile_obj, "auth_type", None) == "dual_api_key"
+    )
 
 
 def is_adc_profile(profile_obj) -> bool:
@@ -271,190 +300,137 @@ class Profile:
         self.id = id
         self.name = name
         self.environment = environment  # 'TEST' or 'PRODUCTION'
-        self.provider = provider        # 'google_ai_studio' or 'vertex_ai'
+        self.provider = provider        # 'google_ai_studio', 'vertex_ai', or future 'amivoice_bedrock' / 'onprem_lan' / 'mesarver'
         self.model = model
-        self.region = region            # e.g., 'asia-northeast1', 'asia-northeast2'
-        self.auth_type = auth_type      # 'api_key', 'adc'
+        self.region = region            # e.g., 'asia-northeast1', 'asia-northeast2', 'ap-northeast-1'
+        self.auth_type = auth_type      # 'api_key', 'adc', or future 'dual_api_key'
         self.credential_ref = credential_ref # Unique UUID based ref
         self.project_id = project_id
         self.is_active = is_active
         self.api_verification_status = api_verification_status  # 'unset', 'unverified', 'verified', 'failed'
         self.last_actual_model = kwargs.get("last_actual_model", "") or ""
         self.model_match_status = kwargs.get("model_match_status", "") or ""
+        # Phase 2A+ 拡張フィールド（既存プロファイル後方互換のため既定値あり）
+        self.stt_provider = kwargs.get("stt_provider", "") or ""
+        self.llm_provider = kwargs.get("llm_provider", "") or ""
+        self.stt_engine = kwargs.get("stt_engine", "") or ""
+        self.llm_model = kwargs.get("llm_model", "") or ""
+        self.stt_endpoint = kwargs.get("stt_endpoint", "") or ""
+        self.llm_endpoint = kwargs.get("llm_endpoint", "") or ""
+        self.diarization_enabled = bool(kwargs.get("diarization_enabled", True))
 
 
 DEFAULT_INFERENCE_TIMEOUT_MS: int = 300 * 1000  # 5分 (300,000 ms)
 
 
 class AIClient:
-    def __init__(self, profile: Profile, api_key: str = None, timeout_ms: int = DEFAULT_INFERENCE_TIMEOUT_MS):
+    def __init__(
+        self,
+        profile: Profile,
+        api_key: str = None,
+        timeout_ms: int = DEFAULT_INFERENCE_TIMEOUT_MS,
+        stt_api_key: str = None,
+        llm_api_key: str = None,
+    ):
         self.profile = profile
         self._override_api_key = api_key
+        self._override_stt_api_key = stt_api_key
+        self._override_llm_api_key = llm_api_key
         self._timeout_ms = timeout_ms
-        self._validate_profile()
-        self.client = self._initialize_client()
+        self._provider: SoapProvider = self._build_provider()
+
+    def _build_provider(self) -> SoapProvider:
+        """Profile 設定に応じた SoapProvider 実装を生成する。"""
+        cred_store = ProfileCredentialStore(keyring_module=keyring)
+
+        if self.profile.provider in ("google_ai_studio", "vertex_ai"):
+            return GeminiSoapProvider(
+                self.profile,
+                api_key=self._override_api_key,
+                timeout_ms=self._timeout_ms,
+                credential_store=cred_store,
+                adc_loader=lambda: _load_authorized_user_credentials(),
+                genai_client_factory=lambda **kw: genai.Client(**kw),
+                error_classifier=classify_gemini_api_error,
+                adc_exception_checker=is_adc_auth_exception,
+                adc_guidance_formatter=format_adc_reauth_guidance,
+            )
+
+        if self.profile.provider == "amivoice_bedrock":
+            if self.profile.environment not in ("TEST", "PRODUCTION"):
+                raise ValueError(f"不明な環境設定です: {self.profile.environment}")
+            if self.profile.auth_type != "dual_api_key":
+                raise ValueError(
+                    f"{self.profile.environment}環境(AmiVoice + Amazon Bedrock)は dual_api_key 認証のみ許可されています。"
+                )
+
+            stt_key = cred_store.get_secret(
+                self.profile.credential_ref,
+                CredentialSlot.STT,
+                override=self._override_stt_api_key,
+            )
+            llm_key = cred_store.get_secret(
+                self.profile.credential_ref,
+                CredentialSlot.LLM,
+                override=self._override_llm_api_key,
+            )
+            timeout_sec = (self._timeout_ms / 1000.0) if self._timeout_ms else 300.0
+
+            stt_provider = AmiVoiceSttProvider(
+                api_key=stt_key or "",
+                engine=self.profile.stt_engine or DEFAULT_AMIVOICE_ENGINE,
+                diarization_enabled=self.profile.diarization_enabled,
+                endpoint_url=self.profile.stt_endpoint or AMIVOICE_NOLOG_URL,
+                timeout_sec=timeout_sec,
+            )
+            llm_provider = BedrockLlmProvider(
+                api_key=llm_key or "",
+                model_id=self.profile.llm_model or self.profile.model or DEFAULT_BEDROCK_MODEL,
+                region=self.profile.region or DEFAULT_BEDROCK_REGION,
+                timeout_sec=timeout_sec,
+            )
+            return TwoStageSoapProvider(self.profile, stt_provider, llm_provider)
+
+        # 未対応プロバイダーに対しても既存の環境別エラーメッセージを忠実に維持
+        if self.profile.environment == "TEST":
+            raise ValueError(f"TEST環境のプロバイダーが無効です: {self.profile.provider}")
+        if self.profile.environment == "PRODUCTION":
+            raise ValueError("PRODUCTION環境は Vertex AI と ADC の組み合わせのみ許可されています。")
+        raise ValueError(f"不明な環境設定です: {self.profile.environment}")
+
+    @property
+    def provider_backend(self) -> SoapProvider:
+        """内部の SoapProvider 実体を返す。"""
+        return self._provider
+
+    @property
+    def client(self):
+        """後方互換: Gemini SDK クライアント参照（テストでの差し替えにも対応）。"""
+        return getattr(self._provider, "client", None)
+
+    @client.setter
+    def client(self, value):
+        if hasattr(self._provider, "client"):
+            self._provider.client = value
 
     def _validate_profile(self):
         """Strict validation of environment and parameters to prevent accidental misconfiguration."""
-        if self.profile.environment == "TEST":
-            if self.profile.provider == "google_ai_studio":
-                if self.profile.auth_type != "api_key":
-                    raise ValueError("TEST環境(Google AI Studio)は API Key の組み合わせのみ許可されています。")
-            elif self.profile.provider == "vertex_ai":
-                if self.profile.auth_type != "adc":
-                    raise ValueError("TEST環境(Vertex AI)は ADC 認証の組み合わせのみ許可されています。")
-                if not self.profile.project_id:
-                    raise ValueError("TEST環境(Vertex AI)では GCP プロジェクトID の指定が必須です。")
-            else:
-                raise ValueError(f"TEST環境のプロバイダーが無効です: {self.profile.provider}")
-        elif self.profile.environment == "PRODUCTION":
-            if self.profile.provider != "vertex_ai" or self.profile.auth_type != "adc":
-                raise ValueError("PRODUCTION環境は Vertex AI と ADC の組み合わせのみ許可されています。")
-            if self.profile.region not in PROD_ALLOWED_REGIONS:
-                raise ValueError(f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています。指定値: {self.profile.region}")
-            if not self.profile.project_id:
-                raise ValueError("PRODUCTION環境(Vertex AI)では GCP プロジェクトID の指定が必須です。")
-        else:
-            raise ValueError(f"不明な環境設定です: {self.profile.environment}")
-
-    def _initialize_client(self):
-        http_opts = {"timeout": self._timeout_ms} if self._timeout_ms else None
-        if self.profile.provider == "google_ai_studio":
-            # API Key strictly from keyring unless overridden during in-memory testing. NO fallback to os.environ.
-            from app_paths import get_keyring_service_name
-            api_key = self._override_api_key or keyring.get_password(get_keyring_service_name(), self.profile.credential_ref)
-            if not api_key:
-                raise ValueError("APIキーが設定されていません。設定画面から入力してください。")
-            return genai.Client(api_key=api_key, http_options=http_opts)
-
-        elif self.profile.provider == "vertex_ai":
-            # Vertex AI with ADC (explicit credential injection)
-            location = self.profile.region if self.profile.region else "asia-northeast1"
-            creds = _load_authorized_user_credentials()
-            return genai.Client(
-                vertexai=True, 
-                project=self.profile.project_id, 
-                location=location,
-                http_options=http_opts,
-                credentials=creds
-            )
+        self._provider.validate_profile()
 
     def get_actual_endpoint(self) -> str:
         """SDKクライアントの設定から解決された実際の接続先エンドポイントホストを返却"""
-        try:
-            if hasattr(self, "client") and self.client and hasattr(self.client, "_api_client"):
-                opts = self.client._api_client.get_read_only_http_options()
-                base_url = opts.get("base_url") if isinstance(opts, dict) else None
-                if base_url:
-                    from urllib.parse import urlparse
-                    host = urlparse(base_url).netloc
-                    if host:
-                        return host
-        except Exception:
-            pass
-        if self.profile.provider == "vertex_ai":
-            return f"{self.profile.region}-aiplatform.googleapis.com"
-        return "generativelanguage.googleapis.com"
+        return self._provider.get_actual_endpoint()
 
     def get_connection_info(self):
         """Returns safe connection endpoint metadata for auditing (excluding secrets/PII)."""
-        actual_endpoint = self.get_actual_endpoint()
-        region = self.profile.region if self.profile.provider == "vertex_ai" else None
-        return {
-            "provider": self.profile.provider,
-            "endpoint": actual_endpoint,
-            "region": region,
-            "model": self.profile.model,
-            "environment": self.profile.environment
-        }
+        return self._provider.get_connection_info()
 
     def test_connection(self):
         """
         Sends a minimal text request to verify that Provider/Model/Region/Auth are correctly configured.
         """
-        temp_val, _ = resolve_temperature_for_model(self.profile.model)
-        try:
-            call_kwargs = {
-                "model": self.profile.model,
-                "contents": "hello",
-            }
-            if temp_val is not None:
-                call_kwargs["config"] = types.GenerateContentConfig(temperature=temp_val)
+        return self._provider.test_connection()
 
-            response = self.client.models.generate_content(**call_kwargs)
-            actual_model = extract_model_version(response)
-            match_status = compare_configured_and_actual_model(self.profile.model, actual_model)
-            actual_disp = actual_model if actual_model else "実処理モデル未確認"
-            return {
-                "success": True,
-                "message": "接続テスト成功",
-                "detail": (
-                    f"Provider: {self.profile.provider}\n"
-                    f"Model: {self.profile.model}\n"
-                    f"ActualModel: {actual_disp}\n"
-                    f"Region: {self.profile.region}\n"
-                    f"Project: {self.profile.project_id}"
-                ),
-                "actual_model": actual_model,
-                "model_match_status": match_status,
-            }
-        except errors.APIError as e:
-            classified = classify_gemini_api_error(
-                e,
-                model_name=self.profile.model,
-                provider=self.profile.provider,
-                temp_val=temp_val,
-                context="test",
-            )
-            res_err = {
-                "success": False,
-                "message": classified["message"],
-                "detail": classified["detail"],
-                "error_type": classified["error_type"],
-                "error_code": classified["error_code"],
-                "error_category": "CONFIG_ERROR" if classified["error_code"] == "TEMPERATURE_UNSUPPORTED" else "API_ERROR",
-            }
-            if "status_code" in classified:
-                res_err["status_code"] = classified["status_code"]
-            return res_err
-        except (httpx.TimeoutException, google_auth_exceptions.TimeoutError):
-            return {
-                "success": False,
-                "message": "AI通信タイムアウト",
-                "detail": (
-                    "エラー：タイムアウト\n"
-                    "AIサーバーからの応答待機時間が上限を超えました。インターネット接続やネットワーク環境をご確認のうえ、再度お試しください。"
-                ),
-                "error_code": "TIMEOUT",
-                "error_type": "TimeoutException",
-                "error_category": "NETWORK_ERROR",
-            }
-        except (httpx.RequestError, google_auth_exceptions.TransportError):
-            return {
-                "success": False,
-                "message": "ネットワーク接続エラー",
-                "detail": (
-                    "エラー：ネットワーク接続失敗\n"
-                    "AIサーバーへのネットワーク接続を確立できませんでした。PCのインターネット接続状態や院内プロキシ設定をご確認ください。"
-                ),
-                "error_code": "NETWORK_ERROR",
-                "error_type": "RequestError",
-                "error_category": "NETWORK_ERROR",
-            }
-        except Exception as e:
-            if self.profile.provider == "vertex_ai" and is_adc_auth_exception(e):
-                return {
-                    "success": False,
-                    "message": "ADC認証エラー（再認証が必要）",
-                    "detail": "エラー：ADC認証エラー\n" + format_adc_reauth_guidance("test"),
-                    "error_type": type(e).__name__,
-                    "error_code": "ADC_AUTH_ERROR",
-                    "error_category": "AUTH_ERROR",
-                }
-            return {
-                "success": False,
-                "message": "Connection Error",
-                "detail": f"エラー：接続エラー（{type(e).__name__}）\n{str(e)}",
-                "error_type": type(e).__name__,
-                **({"status_code": getattr(e, "code", getattr(e, "status_code", None))} if isinstance(getattr(e, "code", getattr(e, "status_code", None)), int) else {})
-            }
+    def generate_soap_from_audio(self, request: SoapGenerationRequest):
+        """圧縮済み音声から SOAP 下書きを生成する統一エントリーポイント。"""
+        return self._provider.generate_soap_from_audio(request)
