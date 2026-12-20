@@ -235,6 +235,20 @@ def classify_amivoice_json_error(
     safe_msg = PrivacySanitizingFilter.sanitize_text(str(message or "").strip())
     lower = safe_msg.lower()
 
+    if safe_code.lower() == "o" or "confidence is below the threshold" in lower:
+        return ProviderApiError(
+            provider="amivoice",
+            message="発話が検出されませんでした（無音・音量不足）",
+            detail=(
+                "音声から認識可能な発話を検出できませんでした（無音または音量が小さすぎる可能性があります）。\n"
+                "マイクのミュート状態・入力音量をご確認のうえ、再度お試しください。元音声は安全に保持されています。"
+            ),
+            error_code="EMPTY_TRANSCRIPT",
+            error_type="SttEmptyResult",
+            error_category="API_ERROR",
+            status_code=status_code,
+        )
+
     if any(
         kw in lower
         for kw in (
@@ -628,7 +642,11 @@ class AmiVoiceSttProvider(SttProvider):
                 )
 
             err_code = str(data.get("code") or "").strip()
-            if err_code:
+            # AmiVoice 同期 HTTP 仕様:
+            # - code == "" : 正常認識
+            # - code == "o" : 認証・契約・エンジン接続は正常通過し、無音（発話0秒＝無料枠消費ゼロ）のため信頼度閾値未満で棄却
+            # いずれも認証・接続疎通としては正常完了とみなす（code == "-" 等の認証/契約エラーは確実に失敗扱い）。
+            if err_code and err_code.lower() != "o":
                 raise classify_amivoice_json_error(
                     err_code,
                     str(data.get("message") or ""),

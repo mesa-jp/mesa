@@ -215,8 +215,16 @@ class TestAmiVoiceSttProvider(unittest.TestCase):
         self.assertEqual(res_stt_fail["error_code"], "HTTP_401")
         mock_llm.test_connection.assert_not_called()
 
-        # 2. AmiVoice 成功・Bedrock 失敗時は AmiVoice 成功の旨を添えて Bedrock エラーを返すこと
-        mock_stt_http.post.return_value = _mock_httpx_response(200, payload={"code": "", "message": "", "text": "", "results": []})
+        # 2. AmiVoice 成功 (実サーバー無音時の code="o" も含め疎通OK)・Bedrock 失敗時は AmiVoice 成功の旨を添えて Bedrock エラーを返すこと
+        mock_stt_http.post.return_value = _mock_httpx_response(
+            200,
+            payload={
+                "code": "o",
+                "message": "recognition result is rejected because confidence is below the threshold",
+                "text": "",
+                "results": [],
+            },
+        )
         mock_llm.test_connection.return_value = {
             "success": False,
             "message": "Amazon Bedrock 認証エラー",
@@ -230,7 +238,26 @@ class TestAmiVoiceSttProvider(unittest.TestCase):
         self.assertIn("AmiVoice (nolog) の接続確認は成功しました", res_llm_fail["detail"])
         self.assertIn("Bedrock 認証エラー", res_llm_fail["detail"])
 
-        # 3. 両方成功時は stt_verified / llm_verified が True となること
+        # 2b. AmiVoice が code="-" (無効キー) を返した場合は認証エラーになること
+        mock_stt_http.post.return_value = _mock_httpx_response(
+            200,
+            payload={"code": "-", "message": "Invalid appkey", "text": ""},
+        )
+        res_stt_dash = two_stage.test_connection()
+        self.assertFalse(res_stt_dash["success"])
+        self.assertEqual(res_stt_dash["error_code"], "HTTP_401")
+        self.assertIn("AmiVoice 認証エラー", res_stt_dash["message"])
+
+        # 3. 両方成功時 (AmiVoice code="o" + Bedrock 200) は stt_verified / llm_verified が True となること
+        mock_stt_http.post.return_value = _mock_httpx_response(
+            200,
+            payload={
+                "code": "o",
+                "message": "recognition result is rejected because confidence is below the threshold",
+                "text": "",
+                "results": [],
+            },
+        )
         mock_llm.test_connection.return_value = {
             "success": True,
             "message": "接続テスト成功",

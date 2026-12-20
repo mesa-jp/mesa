@@ -2386,23 +2386,37 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_project.delete(0, "end")
         self.edit_project.insert(0, p.get("project_id", ""))
 
-        self.edit_apikey.delete(0, "end")
+        def _set_secret_entry(entry_w, val: str | None):
+            if entry_w is None:
+                return
+            entry_w.delete(0, "end")
+            if val:
+                if hasattr(entry_w, "_deactivate_placeholder"):
+                    try:
+                        entry_w._deactivate_placeholder()
+                    except Exception:
+                        pass
+                try:
+                    entry_w.configure(show="*")
+                except Exception:
+                    pass
+                entry_w.insert(0, val)
+                inner = getattr(entry_w, "_entry", None)
+                if inner is not None:
+                    try:
+                        inner.configure(show="*")
+                    except Exception:
+                        pass
+
         ref = p.get("credential_ref")
-        if ref and ref in self.pending_api_keys:
-            self.edit_apikey.insert(0, self.pending_api_keys[ref])
+        _set_secret_entry(self.edit_apikey, self.pending_api_keys.get(ref) if ref else None)
 
         edit_stt = getattr(self, "edit_stt_apikey", None)
         edit_llm = getattr(self, "edit_llm_apikey", None)
         stt_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.STT) if ref else ""
         llm_acct = ProfileCredentialStore.account_name(ref, CredentialSlot.LLM) if ref else ""
-        if edit_stt is not None:
-            edit_stt.delete(0, "end")
-            if stt_acct and stt_acct in self.pending_api_keys:
-                edit_stt.insert(0, self.pending_api_keys[stt_acct])
-        if edit_llm is not None:
-            edit_llm.delete(0, "end")
-            if llm_acct and llm_acct in self.pending_api_keys:
-                edit_llm.insert(0, self.pending_api_keys[llm_acct])
+        _set_secret_entry(edit_stt, self.pending_api_keys.get(stt_acct) if stt_acct else None)
+        _set_secret_entry(edit_llm, self.pending_api_keys.get(llm_acct) if llm_acct else None)
         diarize_var = getattr(self, "diarize_var", None)
         if diarize_var is not None:
             diarize_var.set(bool(p.get("diarization_enabled", True)))
