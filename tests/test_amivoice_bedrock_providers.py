@@ -167,7 +167,82 @@ class TestAmiVoiceSttProvider(unittest.TestCase):
         stt = AmiVoiceSttProvider(api_key="ami_secret_12345678", http_client=mock_http)
         with self.assertRaises(ProviderApiError) as ctx:
             stt.transcribe(b"OggS")
-        self.assertEqual(ctx.exception.error_code, "AMIVOICE_e")
+        self.assertEqual(ctx.exception.error_code, "AMIVOICE_CONFIG_ERROR")
+
+        # 汎用コード（未分類メッセージ）は AMIVOICE_{code} として扱うこと
+        mock_http.post.return_value = _mock_httpx_response(
+            200,
+            payload={"code": "e", "message": "unexpected server fault", "text": ""},
+        )
+        with self.assertRaises(ProviderApiError) as ctx2:
+            stt.transcribe(b"OggS")
+        self.assertEqual(ctx2.exception.error_code, "AMIVOICE_e")
+
+    def test_amivoice_json_error_classifies_auth_and_billing_messages(self):
+        from providers.amivoice_stt import classify_amivoice_json_error
+
+        auth_err = classify_amivoice_json_error("e", "Invalid appkey or unauthorized")
+        self.assertEqual(auth_err.error_code, "HTTP_401")
+        self.assertEqual(auth_err.error_category, "AUTH_ERROR")
+        self.assertIn("AmiVoice 認証エラー", auth_err.message)
+
+        bill_err = classify_amivoice_json_error("e", "Credit card registration required")
+        self.assertEqual(bill_err.error_code, "HTTP_403")
+        self.assertEqual(bill_err.error_category, "AUTH_ERROR")
+        self.assertIn("契約・利用制限", bill_err.message)
+
+    def test_amivoice_silent_wav_test_connection_and_two_stage_combining(self):
+        from providers.amivoice_stt import build_silent_wav_bytes
+        from providers.two_stage import TwoStageSoapProvider
+
+        wav_bytes = build_silent_wav_bytes(duration_ms=200)
+        self.assertTrue(wav_bytes.startswith(b"RIFF"))
+        self.assertIn(b"WAVE", wav_bytes[:16])
+
+        # 1. AmiVoice 認証失敗時は Bedrock を呼ばず AmiVoice エラーを返すこと
+        mock_stt_http = MagicMock()
+        mock_stt_http.post.return_value = _mock_httpx_response(401, text_body="Unauthorized")
+        stt = AmiVoiceSttProvider(api_key="bad_ami_key_0000000000", http_client=mock_stt_http)
+
+        mock_llm = MagicMock()
+        mock_llm.validate_config.return_value = None
+        mock_llm.get_endpoint_info.return_value = {"provider": "bedrock", "endpoint": "bedrock-runtime.ap-northeast-1.amazonaws.com"}
+        two_stage = TwoStageSoapProvider(profile=MagicMock(), stt_provider=stt, llm_provider=mock_llm)
+
+        res_stt_fail = two_stage.test_connection()
+        self.assertFalse(res_stt_fail["success"])
+        self.assertEqual(res_stt_fail["provider"], "amivoice")
+        self.assertEqual(res_stt_fail["error_code"], "HTTP_401")
+        mock_llm.test_connection.assert_not_called()
+
+        # 2. AmiVoice 成功・Bedrock 失敗時は AmiVoice 成功の旨を添えて Bedrock エラーを返すこと
+        mock_stt_http.post.return_value = _mock_httpx_response(200, payload={"code": "", "message": "", "text": "", "results": []})
+        mock_llm.test_connection.return_value = {
+            "success": False,
+            "message": "Amazon Bedrock 認証エラー",
+            "detail": "エラー：401（Bedrock 認証エラー）",
+            "error_code": "HTTP_401",
+        }
+        res_llm_fail = two_stage.test_connection()
+        self.assertFalse(res_llm_fail["success"])
+        self.assertTrue(res_llm_fail["stt_verified"])
+        self.assertFalse(res_llm_fail["llm_verified"])
+        self.assertIn("AmiVoice (nolog) の接続確認は成功しました", res_llm_fail["detail"])
+        self.assertIn("Bedrock 認証エラー", res_llm_fail["detail"])
+
+        # 3. 両方成功時は stt_verified / llm_verified が True となること
+        mock_llm.test_connection.return_value = {
+            "success": True,
+            "message": "接続テスト成功",
+            "detail": "Endpoint: bedrock-runtime.ap-northeast-1.amazonaws.com",
+            "actual_model": "jp.anthropic.claude-sonnet-4-6",
+            "model_match_status": "match",
+        }
+        res_both_ok = two_stage.test_connection()
+        self.assertTrue(res_both_ok["success"])
+        self.assertTrue(res_both_ok["stt_verified"])
+        self.assertTrue(res_both_ok["llm_verified"])
+        self.assertIn("AmiVoice (nolog / -a-medical): OK", res_both_ok["detail"])
 
 
 class TestBedrockLlmProvider(unittest.TestCase):

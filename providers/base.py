@@ -117,6 +117,10 @@ class SttProvider(ABC):
     ) -> SttResult:
         """音声バイト列を文字起こしして SttResult を返却する。"""
 
+    def test_connection(self) -> Optional[dict[str, Any]]:
+        """任意実装: STT 側の疎通・認証確認を行う。未対応プロバイダーは None を返す。"""
+        return None
+
 
 class LlmProvider(ABC):
     """テキスト→SOAP 生成 LLM プロバイダー抽象基底クラス（Amazon Bedrock / 将来オンプレ Ollama 等）。"""

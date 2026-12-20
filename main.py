@@ -4992,6 +4992,23 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.logger.warning(f"プロファイル状態の更新に失敗しました: {get_safe_error_summary(e)}")
             return False
 
+    def _reset_profile_verification_on_auth_error(self, profile_id: Optional[str] = None) -> bool:
+        """送信時に API キー失効・認証エラー（401）が検知された場合、対象プロファイルの
+        確認状態をディスク上で unverified に戻し、メイン画面ヘッダー表示を更新する。
+        Fail-Closed (is_profiles_save_permitted) を厳守する。
+        """
+        return self._update_profile_verification_fields_on_disk(
+            profile_id=profile_id,
+            updates={
+                "api_verification_status": "unverified",
+                "last_actual_model": "",
+                "model_match_status": "",
+            },
+            remove_keys=("last_latency",),
+            only_adc=False,
+            audit_log_msg="[監査ログ] 送信時認証エラー(401)に伴い、対象プロファイルの接続確認状態を未確認へ更新しました",
+        )
+
     def _reset_active_adc_verification_on_auth_error(self, profile_id: Optional[str] = None) -> bool:
         """送信時に ADC 認証切れ・資格情報不在が検知された場合、対象 ADC プロファイルの
         確認状態をディスク上で unverified に戻し、メイン画面ヘッダー表示を更新する。
@@ -5067,7 +5084,7 @@ class MeSAPrototypeApp(ctk.CTk):
                     "CLIENT_INIT_ERROR", "ADC_AUTH_ERROR", "TEMPERATURE_UNSUPPORTED",
                     "ANTHROPIC_USE_CASE_REQUIRED", "AWS_ACCOUNT_VERIFYING",
                     "MODEL_NOT_AVAILABLE_FOR_ACCOUNT", "ZDR_RETENTION_CONFLICT",
-                    "AMIVOICE_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
+                    "AMIVOICE_ERROR", "AMIVOICE_CONFIG_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
                 }
                 ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError", "ProviderApiError"}
 
@@ -5085,12 +5102,15 @@ class MeSAPrototypeApp(ctk.CTk):
                         f"[監査ログ] 音声送信失敗: 分類={safe_code}, 例外種別={safe_type}"
                     )
 
-                # ADC 認証切れ・資格情報不在時は接続確認済み状態を未確認へ戻す
+                # 認証切れ・資格情報無効時は接続確認済み状態を未確認へ戻す
                 if safe_code == "ADC_AUTH_ERROR" or (
                     safe_code == "HTTP_401" and isinstance(result, dict) and result.get("provider") == "vertex_ai"
                 ):
                     target_pid = result.get("profile_id") if isinstance(result, dict) else None
                     self._reset_active_adc_verification_on_auth_error(target_pid)
+                elif safe_code == "HTTP_401" and isinstance(result, dict) and result.get("provider") == "amivoice_bedrock":
+                    target_pid = result.get("profile_id") if isinstance(result, dict) else None
+                    self._reset_profile_verification_on_auth_error(target_pid)
 
                 # ステータスバー表示
                 self.set_status(f"送信失敗: {err_msg}", level="error")

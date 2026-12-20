@@ -14,10 +14,12 @@
 
 from __future__ import annotations
 
+import io
 import re
 import time
 import urllib.parse
 import uuid
+import wave
 from typing import Any, Optional
 
 import httpx
@@ -203,6 +205,124 @@ def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: boo
         labeled_token_count=labeled_count,
         total_token_count=token_count,
         provider="amivoice",
+    )
+
+
+def build_silent_wav_bytes(duration_ms: int = 200, sample_rate: int = 16000) -> bytes:
+    """接続テスト用の極小無音 WAV（16kHz 16-bit モノラル PCM）をメモリ上で生成する。
+
+    AmiVoice は発話区間のみ課金（無音区間はカウント対象外）のため、
+    無料枠・従量課金を消費せずに API キーと契約状態の認証確認を行える。
+    """
+    n_frames = max(160, int(sample_rate * max(50, duration_ms) / 1000))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(b"\x00\x00" * n_frames)
+    return buf.getvalue()
+
+
+def classify_amivoice_json_error(
+    code: str,
+    message: str = "",
+    *,
+    status_code: int = 200,
+) -> ProviderApiError:
+    """AmiVoice 応答 JSON の code / message を医療従事者向け日本語エラーへ分類する。"""
+    safe_code = str(code or "").strip()
+    safe_msg = PrivacySanitizingFilter.sanitize_text(str(message or "").strip())
+    lower = safe_msg.lower()
+
+    if any(
+        kw in lower
+        for kw in (
+            "invalid appkey",
+            "appkey",
+            "unauthorized",
+            "authentication",
+            "authorization",
+            "not authorized",
+            "api key",
+            "apikey",
+            "expired",
+            "認証",
+        )
+    ):
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 認証エラー",
+            detail=(
+                f"AmiVoice の認証に失敗しました（code={safe_code}）。\n"
+                "AmiVoice APIキーが無効または入力誤りの可能性があります。\n"
+                "「AI接続設定」で AmiVoice APIキーをご確認ください"
+                "（新規アカウント登録直後は有効化まで 10 分程度かかる場合があります）。"
+            ),
+            error_code="HTTP_401",
+            error_type="AmiVoiceAuthError",
+            error_category="AUTH_ERROR",
+            status_code=401,
+        )
+
+    if any(
+        kw in lower
+        for kw in (
+            "credit",
+            "card",
+            "payment",
+            "billing",
+            "contract",
+            "forbidden",
+            "permission",
+            "suspended",
+            "plan",
+            "limit",
+            "quota",
+            "クレジット",
+            "契約",
+            "上限",
+        )
+    ):
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice 契約・利用制限エラー",
+            detail=(
+                f"AmiVoice の契約状態または利用制限により処理できませんでした（code={safe_code}）。\n"
+                "AmiVoice マイページでクレジットカード登録・プラン状態・同時接続数をご確認ください。"
+                + (f"\n詳細: {safe_msg}" if safe_msg else "")
+            ),
+            error_code="HTTP_403",
+            error_type="AmiVoiceForbiddenError",
+            error_category="AUTH_ERROR",
+            status_code=403,
+        )
+
+    if any(kw in lower for kw in ("grammar", "engine", "invalid parameter", "エンジン")):
+        return ProviderApiError(
+            provider="amivoice",
+            message="AmiVoice エンジン設定エラー",
+            detail=(
+                f"AmiVoice の音声認識エンジンまたはパラメータ設定が不正です（code={safe_code}）。\n"
+                f"詳細: {safe_msg or 'エンジン設定（-a-medical）をご確認ください。'}"
+            ),
+            error_code="AMIVOICE_CONFIG_ERROR",
+            error_type="AmiVoiceConfigError",
+            error_category="CONFIG_ERROR",
+            status_code=status_code,
+        )
+
+    return ProviderApiError(
+        provider="amivoice",
+        message=f"AmiVoice 音声認識エラー（code={safe_code}）",
+        detail=(
+            f"AmiVoice 音声認識処理でエラーが返却されました（code={safe_code}）。\n"
+            f"詳細: {safe_msg or '詳細は AmiVoice の設定・音声形式をご確認ください。'}"
+        ),
+        error_code=f"AMIVOICE_{safe_code}",
+        error_type="AmiVoiceRecognitionError",
+        error_category="API_ERROR",
+        status_code=status_code,
     )
 
 
@@ -429,17 +549,9 @@ class AmiVoiceSttProvider(SttProvider):
 
         err_code = str(data.get("code") or "").strip()
         if err_code:
-            err_msg = PrivacySanitizingFilter.sanitize_text(str(data.get("message") or "").strip())
-            raise ProviderApiError(
-                provider="amivoice",
-                message=f"AmiVoice 音声認識エラー（code={err_code}）",
-                detail=(
-                    f"AmiVoice 音声認識処理でエラーが返却されました（code={err_code}）。\n"
-                    f"詳細: {err_msg or '詳細は AmiVoice の設定・音声形式をご確認ください。'}"
-                ),
-                error_code=f"AMIVOICE_{err_code}",
-                error_type="AmiVoiceRecognitionError",
-                error_category="API_ERROR",
+            raise classify_amivoice_json_error(
+                err_code,
+                str(data.get("message") or ""),
                 status_code=resp.status_code,
             )
 
@@ -454,3 +566,128 @@ class AmiVoiceSttProvider(SttProvider):
             provider="amivoice",
             elapsed_sec=elapsed,
         )
+
+    def test_connection(self) -> dict[str, Any]:
+        """0.2秒の極小無音 WAV を /v1/nolog/recognize へ送信して AmiVoice APIキー・契約状態を検証する。"""
+        silent_wav = build_silent_wav_bytes(duration_ms=200)
+        d_param = f"grammarFileNames={self.engine}"
+        body, content_type = build_amivoice_multipart_body(
+            d_param,
+            silent_wav,
+            filename="ping.wav",
+            mime_type="audio/wav",
+        )
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": content_type,
+        }
+        ping_timeout = min(self.timeout_sec, 20.0)
+        try:
+            t0 = time.perf_counter()
+            if self._http_client is not None:
+                resp = self._http_client.post(
+                    self.endpoint_url,
+                    content=body,
+                    headers=headers,
+                    timeout=ping_timeout,
+                )
+            else:
+                with httpx.Client(timeout=ping_timeout) as client:
+                    resp = client.post(
+                        self.endpoint_url,
+                        content=body,
+                        headers=headers,
+                    )
+            elapsed = time.perf_counter() - t0
+
+            if resp.status_code >= 400:
+                raise classify_amivoice_http_error(resp.status_code, resp.text)
+
+            try:
+                data = resp.json()
+            except Exception as exc:
+                raise ProviderApiError(
+                    provider="amivoice",
+                    message="AmiVoice 応答解析エラー",
+                    detail="AmiVoice サーバーからの応答 JSON を解析できませんでした。",
+                    error_code="INVALID_RESPONSE",
+                    error_type="AmiVoiceDecodeError",
+                    error_category="API_ERROR",
+                    status_code=resp.status_code,
+                ) from exc
+
+            if not isinstance(data, dict):
+                raise ProviderApiError(
+                    provider="amivoice",
+                    message="AmiVoice 応答形式エラー",
+                    detail="AmiVoice サーバーから予期しない形式の応答が返却されました。",
+                    error_code="INVALID_RESPONSE",
+                    error_type="AmiVoiceFormatError",
+                    error_category="API_ERROR",
+                    status_code=resp.status_code,
+                )
+
+            err_code = str(data.get("code") or "").strip()
+            if err_code:
+                raise classify_amivoice_json_error(
+                    err_code,
+                    str(data.get("message") or ""),
+                    status_code=resp.status_code,
+                )
+
+            return {
+                "success": True,
+                "provider": "amivoice",
+                "message": "AmiVoice 疎通確認成功",
+                "elapsed": elapsed,
+                "detail": f"AmiVoice (nolog / {self.engine}): OK ({elapsed:.2f}s)",
+            }
+        except ProviderApiError as pe:
+            res: dict[str, Any] = {
+                "success": False,
+                "provider": "amivoice",
+                "message": pe.message,
+                "detail": pe.detail,
+                "error_type": pe.error_type,
+                "error_code": pe.error_code,
+                "error_category": pe.error_category,
+            }
+            if pe.status_code is not None:
+                res["status_code"] = pe.status_code
+            return res
+        except httpx.TimeoutException:
+            return {
+                "success": False,
+                "provider": "amivoice",
+                "message": "AmiVoice 通信タイムアウト",
+                "detail": (
+                    "エラー：タイムアウト\n"
+                    "AmiVoice サーバーからの応答待機時間が上限を超えました。通信環境をご確認のうえ、再度お試しください。"
+                ),
+                "error_code": "TIMEOUT",
+                "error_type": "TimeoutException",
+                "error_category": "NETWORK_ERROR",
+            }
+        except httpx.RequestError:
+            return {
+                "success": False,
+                "provider": "amivoice",
+                "message": "AmiVoice ネットワーク接続エラー",
+                "detail": (
+                    "エラー：ネットワーク接続失敗\n"
+                    "AmiVoice サーバー（acp-api.amivoice.com）への接続を確立できませんでした。インターネット接続やプロキシ設定をご確認ください。"
+                ),
+                "error_code": "NETWORK_ERROR",
+                "error_type": "RequestError",
+                "error_category": "NETWORK_ERROR",
+            }
+        except Exception as exc:
+            return {
+                "success": False,
+                "provider": "amivoice",
+                "message": "AmiVoice 接続エラー",
+                "detail": f"エラー：接続エラー（{type(exc).__name__}）\n{PrivacySanitizingFilter.sanitize_text(str(exc))}",
+                "error_type": type(exc).__name__,
+                "error_code": "CONNECTION_ERROR",
+                "error_category": "API_ERROR",
+            }

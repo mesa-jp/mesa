@@ -3628,6 +3628,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     )
                     dialog_title = "接続テスト成功（別モデルで自動処理）"
                 else:
+                    if result.get("stt_verified") and result.get("llm_verified"):
+                        success_msg += "\n・疎通確認済み：AmiVoice (nolog) OK ／ Amazon Bedrock (東京/JP) OK"
                     dialog_title = "接続テスト成功"
             else:
                 success_msg = (

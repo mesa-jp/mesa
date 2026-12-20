@@ -118,8 +118,42 @@ class TwoStageSoapProvider(SoapProvider):
         }
 
     def test_connection(self) -> dict[str, Any]:
-        """設定画面の接続テスト（まず設定検証＋LLM 疎通確認を実施）。"""
-        return self.llm_provider.test_connection()
+        """設定画面の接続テスト（STT 側と LLM 側の両方の認証・疎通を順次検証）。"""
+        stt_res: Optional[dict[str, Any]] = None
+        if hasattr(self.stt_provider, "test_connection"):
+            stt_res = self.stt_provider.test_connection()
+        if isinstance(stt_res, dict) and not stt_res.get("success"):
+            return stt_res
+
+        llm_res = self.llm_provider.test_connection()
+        if not isinstance(llm_res, dict):
+            return {
+                "success": False,
+                "message": "接続テスト結果が不正です",
+                "detail": "LLM 接続テストから予期しない応答が返されました。",
+            }
+
+        if not llm_res.get("success"):
+            if isinstance(stt_res, dict) and stt_res.get("success"):
+                merged_fail = dict(llm_res)
+                orig_detail = str(merged_fail.get("detail") or "").strip()
+                merged_fail["detail"] = (
+                    "※ AmiVoice (nolog) の接続確認は成功しました（Amazon Bedrock 側でエラー）。\n\n"
+                    + orig_detail
+                ).strip()
+                merged_fail["stt_verified"] = True
+                merged_fail["llm_verified"] = False
+                return merged_fail
+            return llm_res
+
+        merged_ok = dict(llm_res)
+        if isinstance(stt_res, dict) and stt_res.get("success"):
+            stt_detail = str(stt_res.get("detail") or "AmiVoice (nolog): OK").strip()
+            llm_detail = str(merged_ok.get("detail") or "").strip()
+            merged_ok["detail"] = f"{stt_detail}\n{llm_detail}".strip()
+            merged_ok["stt_verified"] = True
+            merged_ok["llm_verified"] = True
+        return merged_ok
 
     def generate_soap_from_audio(self, request: SoapGenerationRequest) -> dict[str, Any]:
         def _notify(phase: str, msg: str) -> None:
