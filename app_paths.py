@@ -187,6 +187,31 @@ def get_app_icon_path() -> Optional[str]:
     return str(p) if p.exists() else None
 
 
+def get_distribution_doc_path(filename: str) -> Optional[Path]:
+    """
+    配布物ルートに配置された文書ファイル (THIRD_PARTY_NOTICES.md, LICENSE.txt 等) の
+    絶対パスを解決・返却する。存在しない場合は None。
+
+    - PyInstaller ビルド時: MeSA.exe と同じディレクトリを優先探索
+    - 開発環境: リポジトリルートを探索
+    """
+    clean_name = str(filename or "").strip()
+    if not clean_name or os.path.isabs(clean_name) or ".." in Path(clean_name).parts:
+        return None
+
+    candidates: list[Path] = []
+    if getattr(sys, "frozen", False):
+        candidates.append(Path(sys.executable).resolve().parent / clean_name)
+    if hasattr(sys, "_MEIPASS"):
+        candidates.append(Path(getattr(sys, "_MEIPASS")) / clean_name)
+    candidates.append(Path(__file__).resolve().parent / clean_name)
+
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
 # ----------------------------------------------------------------------
 # テスト専用オーバーライドAPI (本番データ汚染防止用)
 # ----------------------------------------------------------------------
