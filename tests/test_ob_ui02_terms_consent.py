@@ -299,7 +299,7 @@ class TestOBUI02TermsConsent(unittest.TestCase):
 
         app = MeSAPrototypeApp(records_dir=self.records_dir)
         app.withdraw()
-        self.assertEqual(len(app.settings_buttons), 4)
+        self.assertEqual(len(app.settings_buttons), 5)
         self.assertEqual(app.btn_terms_info.cget("text"), "利用規約・免責事項")
         self.assertIn("MeSA v", app.lbl_app_version_footer.cget("text"))
 

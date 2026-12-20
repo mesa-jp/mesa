@@ -78,6 +78,12 @@ from config_manager import (
     AppSettingsStatus,
     DEFAULT_TEST_MODEL,
     CURRENT_TERMS_VERSION,
+    MESA_OFFICIAL_HOMEPAGE_URL,
+)
+from hotkey_manager import (
+    ACTION_MINIGUI_TOGGLE,
+    ACTION_RECORD_TOGGLE,
+    HotkeyManager,
 )
 from terms_consent import TermsConsentDialog
 from single_instance import SingleInstanceLocker
@@ -531,6 +537,15 @@ class MeSAPrototypeApp(ctk.CTk):
         self.is_playing = False
         self._is_seeking = False
 
+        # Phase 2B: miniGUI・グローバルショートカット状態
+        self.mini_gui = None
+        self.hotkey_manager = None
+        self._hotkey_after_id = None
+        self._last_prod_count = 0
+        self._last_test_count = 0
+        self._last_vol_warning_state = "normal"
+        self._last_volume_level = 0.0
+
         # Tkinter 標準フォントを Meiryo UI に設定
         for font_name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
             try:
@@ -568,6 +583,10 @@ class MeSAPrototypeApp(ctk.CTk):
         self._check_and_notify_vault_state_on_startup()
 
         self.protocol("WM_DELETE_WINDOW", self.on_close_requested)
+
+        # Phase 2B: グローバルショートカット初期化（単体テスト実行時は OS 登録を抑止）
+        if not ("unittest" in sys.modules or os.environ.get("MESA_TEST_MODE")):
+            self._init_global_hotkeys()
 
         if self._should_check_terms_on_startup:
             try:
@@ -1682,13 +1701,33 @@ class MeSAPrototypeApp(ctk.CTk):
         left.grid(row=0, column=0, sticky="nsew", padx=6, pady=0)
         left.grid_columnconfigure(0, weight=1)
 
+        rec_header_row = ctk.CTkFrame(left, fg_color="transparent")
+        rec_header_row.grid(row=0, column=0, padx=2, pady=(0, 6), sticky="ew")
+        rec_header_row.grid_columnconfigure(0, weight=1)
+
         ctk.CTkLabel(
-            left,
+            rec_header_row,
             text="【録音コントロール】",
             font=app_font(size=13, weight="bold"),
             text_color="#212121",
             anchor="w",
-        ).grid(row=0, column=0, padx=2, pady=(0, 6), sticky="w")
+        ).grid(row=0, column=0, sticky="w")
+
+        self.btn_open_minigui = ctk.CTkButton(
+            rec_header_row,
+            text="ミニ表示",
+            width=68,
+            height=24,
+            fg_color="#fafafa",
+            hover_color="#e0e0e0",
+            text_color="#374151",
+            border_color="#9ca3af",
+            border_width=1,
+            corner_radius=4,
+            font=app_font(size=11, weight="bold"),
+            command=self._enter_mini_gui,
+        )
+        self.btn_open_minigui.grid(row=0, column=1, sticky="e")
 
         self.btn_start_record = ctk.CTkButton(
             left,
@@ -1804,6 +1843,7 @@ class MeSAPrototypeApp(ctk.CTk):
             ("🌐 AI接続設定", self._on_open_profile_dialog),
             ("📝 プロンプト設定", self._on_open_prompt_dialog),
             ("📖 補助辞書設定", self._on_open_dict_dialog),
+            ("⚙ その他設定", self._on_open_other_settings_dialog),
         ]
         self.settings_buttons = []
         for idx, (title, cmd) in enumerate(settings, start=8):
@@ -1824,10 +1864,13 @@ class MeSAPrototypeApp(ctk.CTk):
             btn.grid(row=idx, column=0, padx=0, pady=3, sticky="ew")
             self.settings_buttons.append(btn)
 
-        # 左列最下部に余白を設け、控えめな 1 行リンク（利用規約・免責事項＋版数）を配置
-        left.grid_rowconfigure(12, weight=1)
-        terms_row = ctk.CTkFrame(left, fg_color="transparent")
-        terms_row.grid(row=13, column=0, padx=2, pady=(4, 2), sticky="sw")
+        # 左列最下部に余白を設け、控えめなリンク行（利用規約・免責事項｜公式サイト／版数）を配置
+        left.grid_rowconfigure(13, weight=1)
+        footer_wrap = ctk.CTkFrame(left, fg_color="transparent")
+        footer_wrap.grid(row=14, column=0, padx=2, pady=(4, 2), sticky="sw")
+
+        terms_row = ctk.CTkFrame(footer_wrap, fg_color="transparent")
+        terms_row.pack(anchor="w")
 
         self.btn_terms_info = ctk.CTkLabel(
             terms_row,
@@ -1847,13 +1890,38 @@ class MeSAPrototypeApp(ctk.CTk):
             lambda _e: self.btn_terms_info.configure(text_color="#2563eb"),
         )
 
-        self.lbl_app_version_footer = ctk.CTkLabel(
+        ctk.CTkLabel(
             terms_row,
-            text=f"（MeSA v{APP_VERSION}）",
+            text=" ｜ ",
             font=app_font(size=11),
+            text_color="#9ca3af",
+        ).pack(side="left")
+
+        self.btn_official_site = ctk.CTkLabel(
+            terms_row,
+            text="公式サイト",
+            font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, underline=True),
+            text_color="#2563eb",
+            cursor="hand2",
+        )
+        self.btn_official_site.pack(side="left")
+        self.btn_official_site.bind("<Button-1>", lambda _e: self._on_open_official_site())
+        self.btn_official_site.bind(
+            "<Enter>",
+            lambda _e: self.btn_official_site.configure(text_color="#1d4ed8"),
+        )
+        self.btn_official_site.bind(
+            "<Leave>",
+            lambda _e: self.btn_official_site.configure(text_color="#2563eb"),
+        )
+
+        self.lbl_app_version_footer = ctk.CTkLabel(
+            footer_wrap,
+            text=f"MeSA v{APP_VERSION}",
+            font=app_font(size=10),
             text_color="#6b7280",
         )
-        self.lbl_app_version_footer.pack(side="left")
+        self.lbl_app_version_footer.pack(anchor="w")
 
     def _create_center_pane(self):
         center = ctk.CTkFrame(self.content_frame, fg_color="transparent")
@@ -2250,6 +2318,8 @@ class MeSAPrototypeApp(ctk.CTk):
 
         # 更新日時降順
         found_files.sort(key=lambda x: x[0], reverse=True)
+        prod_count = 0
+        test_count = 0
 
         for idx, (_, fname, full_path) in enumerate(found_files):
             dur_sec = 0.0
@@ -2330,6 +2400,14 @@ class MeSAPrototypeApp(ctk.CTk):
             self.listbox.itemconfig(idx, fg=col)
             self._record_map[display_str] = full_path
             self._record_map[fname] = full_path
+            if env_tag == "PROD":
+                prod_count += 1
+            elif env_tag == "TEST":
+                test_count += 1
+
+        self._last_prod_count = prod_count
+        self._last_test_count = test_count
+        self._sync_mini_gui()
 
         if self.listbox.size() > 0:
             self.listbox.selection_set(0)
@@ -2662,6 +2740,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.btn_test_send_keep.grid_remove()
             self.btn_send_external.grid_remove()
         self._update_record_button_state()
+        self._sync_mini_gui()
 
     def _update_main_mic_display(self, settings_dict=None):
         """メイン画面左ペインのマイク情報インジケーター（14pxベクター円＋マイク名）を更新"""
@@ -3219,8 +3298,11 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.timer_seconds = 0
         self._silence_started_at = None
+        self._last_vol_warning_state = "normal"
+        self._last_volume_level = 0.0
         self._update_timer()
         self._poll_vu_queue()
+        self._sync_mini_gui()
         self.set_status("● 録音中... (マイク入力受付中・SafeWaveWriter書き込み中)", level="normal")
 
     def _on_record_stop(self):
@@ -3266,6 +3348,8 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.volume_bar.set(0.0)
         self._silence_started_at = None
+        self._last_vol_warning_state = "normal"
+        self._last_volume_level = 0.0
         self.lbl_volume_warning.configure(text="")
 
         if result:
@@ -3293,6 +3377,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 self._record_map = {}
             self._record_map[entry] = target_file
             self._record_map[fname] = target_file
+            if env_tag == "PROD":
+                self._last_prod_count = getattr(self, "_last_prod_count", 0) + 1
+            elif env_tag == "TEST":
+                self._last_test_count = getattr(self, "_last_test_count", 0) + 1
             self.listbox.selection_clear(0, "end")
             self.listbox.selection_set(0)
             self.selected_record = entry
@@ -3305,6 +3393,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.set_status(f"録音完了: {fname} ({dur:.1f}秒 / WAV確定保存)", level="normal")
         else:
             self.set_status("録音完了 (ファイル保存処理終了)", level="normal")
+        self._sync_mini_gui()
 
     def _update_timer(self):
         if not self.is_recording or self._is_closing:
@@ -3313,6 +3402,7 @@ class MeSAPrototypeApp(ctk.CTk):
         m = self.timer_seconds // 60
         s = self.timer_seconds % 60
         self.lbl_timer.configure(text=f"{m:02d}:{s:02d}")
+        self._sync_mini_gui()
         self.timer_after_id = self.after(1000, self._update_timer)
 
     def _update_volume_warning(self, latest_vol: float, now: Optional[float] = None) -> None:
@@ -3320,6 +3410,7 @@ class MeSAPrototypeApp(ctk.CTk):
         current_time = time.monotonic() if now is None else now
         if latest_vol > CLIPPING_VOL_THRESHOLD:
             self._silence_started_at = None
+            self._last_vol_warning_state = "clipping"
             self.lbl_volume_warning.configure(
                 text="⚠️ 音量が大きすぎます（クリッピング警告）",
                 text_color="#d32f2f",
@@ -3330,15 +3421,18 @@ class MeSAPrototypeApp(ctk.CTk):
             if self._silence_started_at is None:
                 self._silence_started_at = current_time
             if (current_time - self._silence_started_at) >= SILENCE_WARNING_SECONDS:
+                self._last_vol_warning_state = "silent"
                 self.lbl_volume_warning.configure(
                     text="⚠️ 音声が入力されていません\n（ミュート・マイク選択を確認）",
                     text_color="#bf360c",
                 )
             else:
+                self._last_vol_warning_state = "normal"
                 self.lbl_volume_warning.configure(text="")
             return
 
         self._silence_started_at = None
+        self._last_vol_warning_state = "normal"
         self.lbl_volume_warning.configure(text="")
 
     def _poll_vu_queue(self):
@@ -3358,8 +3452,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 break
 
         if latest_vol is not None:
+            self._last_volume_level = float(latest_vol)
             self.volume_bar.set(latest_vol)
             self._update_volume_warning(latest_vol)
+            self._sync_mini_gui()
 
         self.vu_after_id = self.after(30, self._poll_vu_queue)
 
@@ -3385,6 +3481,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self.lbl_timer.configure(text="00:00")
         self.volume_bar.set(0.0)
         self._silence_started_at = None
+        self._last_vol_warning_state = "normal"
+        self._last_volume_level = 0.0
         self.lbl_volume_warning.configure(text="")
 
         result = None
@@ -4166,6 +4264,212 @@ class MeSAPrototypeApp(ctk.CTk):
 
     def _on_prompt_settings_saved(self, updated_data: dict):
         self.set_status("プロンプト設定を更新・保存しました", level="normal")
+
+    def _on_open_official_site(self):
+        """製品公式サイトを既定ブラウザで開く（外部通信はクリック時のみ）"""
+        try:
+            import webbrowser
+            webbrowser.open(MESA_OFFICIAL_HOMEPAGE_URL)
+        except Exception as e:
+            ctk_messagebox.show_error(
+                "ブラウザ起動エラー",
+                f"公式サイトを開けませんでした:\n{get_safe_error_summary(e)}",
+                parent=self,
+            )
+
+    def _on_open_other_settings_dialog(self):
+        """その他設定・情報画面 (Phase 2B) をモーダル表示"""
+        if self.is_recording:
+            ctk_messagebox.show_warning("録音中の操作制限", "現在録音（診察）中です。設定を変更するには録音を停止してください。", parent=self)
+            return
+        try:
+            from other_settings_dialog_ctk import OtherSettingsDialog
+            hotkey_results = self.hotkey_manager.last_results if self.hotkey_manager else {}
+            OtherSettingsDialog(
+                parent=self,
+                config_manager=self.config_manager,
+                hotkey_results=hotkey_results,
+                on_settings_saved=self._on_other_settings_saved,
+                on_backup_imported=self._on_settings_backup_imported,
+            )
+        except Exception as e:
+            ctk_messagebox.show_error(
+                "その他設定画面起動エラー",
+                f"その他設定画面の起動に失敗しました:\n{get_safe_error_summary(e)}",
+                parent=self,
+            )
+
+    def _on_other_settings_saved(self, prefs: dict):
+        self._apply_hotkey_preferences(prefs)
+        if self.mini_gui is not None:
+            self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
+            self.mini_gui.set_layout(str(prefs.get("minigui_layout", "vertical")))
+            self._sync_mini_gui()
+        self.set_status("その他設定を保存・反映しました", level="normal")
+
+    def _on_settings_backup_imported(self, applied_sections: list[str]):
+        if "general_settings" in applied_sections:
+            prefs = self.config_manager.get_ui_preferences()
+            self._apply_hotkey_preferences(prefs)
+            if self.mini_gui is not None:
+                self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
+                self.mini_gui.set_layout(str(prefs.get("minigui_layout", "vertical")))
+        self.set_status("設定バックアップをインポートしました", level="normal")
+
+    # ------------------------------------------------------------------
+    # Phase 2B: グローバルショートカット & miniGUI 連携
+    # ------------------------------------------------------------------
+    def _init_global_hotkeys(self):
+        try:
+            if self.hotkey_manager is None:
+                self.hotkey_manager = HotkeyManager()
+            prefs = self.config_manager.get_ui_preferences() if self.config_manager else {}
+            self._apply_hotkey_preferences(prefs)
+            if self._hotkey_after_id is None and not self._is_closing:
+                self._hotkey_after_id = self.after(100, self._poll_hotkeys)
+        except Exception as e:
+            self.logger.warning(f"グローバルショートカット初期化失敗（継続）: {get_safe_error_summary(e)}")
+
+    def _apply_hotkey_preferences(self, prefs: dict):
+        if self.hotkey_manager is None:
+            if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+                return
+            self.hotkey_manager = HotkeyManager()
+        results = self.hotkey_manager.apply_enabled(
+            {
+                ACTION_RECORD_TOGGLE: bool(prefs.get("hotkey_record_enabled", True)),
+                ACTION_MINIGUI_TOGGLE: bool(prefs.get("hotkey_minigui_enabled", True)),
+            }
+        )
+        failed = [r.message for r in results.values() if r.enabled and not r.registered]
+        if failed:
+            self.logger.warning(f"グローバルショートカット一部未登録: {' / '.join(failed)}")
+            self.set_status(f"ショートカット注意: {failed[0]}", level="warning")
+
+    def _poll_hotkeys(self):
+        self._hotkey_after_id = None
+        if self._is_closing or self.hotkey_manager is None:
+            return
+        try:
+            for action in self.hotkey_manager.poll():
+                if action == ACTION_RECORD_TOGGLE:
+                    self._toggle_record_from_hotkey()
+                elif action == ACTION_MINIGUI_TOGGLE:
+                    self._toggle_mini_gui()
+        except Exception:
+            pass
+        if not self._is_closing:
+            self._hotkey_after_id = self.after(100, self._poll_hotkeys)
+
+    def _unregister_hotkeys(self):
+        if self._hotkey_after_id:
+            try:
+                self.after_cancel(self._hotkey_after_id)
+            except Exception:
+                pass
+            self._hotkey_after_id = None
+        if self.hotkey_manager is not None:
+            try:
+                self.hotkey_manager.unregister_all()
+            except Exception:
+                pass
+
+    def _toggle_record_from_hotkey(self):
+        if self._is_closing or getattr(self, "is_sending", False):
+            return
+        if self.is_recording:
+            self._on_record_stop()
+        else:
+            self._on_record_start()
+
+    def _toggle_mini_gui(self):
+        if self._is_closing:
+            return
+        if self.mini_gui is not None:
+            self._restore_from_mini_gui()
+        else:
+            self._enter_mini_gui()
+
+    def _on_minigui_pos_changed(self, x: int, y: int):
+        if self.config_manager is None:
+            return
+        try:
+            self.config_manager.save_minigui_position(int(x), int(y))
+        except Exception:
+            pass
+
+    def _enter_mini_gui(self):
+        if self._is_closing:
+            return
+        if self.mini_gui is not None:
+            try:
+                self.mini_gui.lift()
+                self.mini_gui.focus_force()
+            except Exception:
+                pass
+            return
+        try:
+            from mini_gui_window_ctk import MiniGuiWindow
+            prefs = (
+                self.config_manager.get_ui_preferences()
+                if self.config_manager
+                else {"minigui_layout": "vertical", "minigui_topmost": True, "minigui_pos": None}
+            )
+            self.mini_gui = MiniGuiWindow(
+                self,
+                on_start_record=self._on_record_start,
+                on_stop_record=self._on_record_stop,
+                on_restore=self._restore_from_mini_gui,
+                on_position_change=self._on_minigui_pos_changed,
+                layout=str(prefs.get("minigui_layout", "vertical")),
+                topmost=bool(prefs.get("minigui_topmost", True)),
+                initial_pos=prefs.get("minigui_pos"),
+            )
+            self._sync_mini_gui()
+            self.withdraw()
+            self.mini_gui.lift()
+        except Exception as e:
+            self.mini_gui = None
+            ctk_messagebox.show_error(
+                "miniGUI 起動エラー",
+                f"miniGUI 表示への切り替えに失敗しました:\n{get_safe_error_summary(e)}",
+                parent=self,
+            )
+
+    def _restore_from_mini_gui(self):
+        if self.mini_gui is not None:
+            mg = self.mini_gui
+            self.mini_gui = None
+            mg.close()
+        try:
+            self.deiconify()
+            self.lift()
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _sync_mini_gui(self):
+        if self.mini_gui is None:
+            return
+        try:
+            m, s = divmod(int(getattr(self, "timer_seconds", 0)), 60)
+            can_start = (
+                (not self.is_recording)
+                and (not getattr(self, "is_sending", False))
+                and str(getattr(self, "btn_start_record", None).cget("state") if hasattr(self, "btn_start_record") else "normal") == "normal"
+            )
+            self.mini_gui.update_state(
+                environment=getattr(self, "current_env", "UNCONFIGURED"),
+                prod_count=getattr(self, "_last_prod_count", 0),
+                test_count=getattr(self, "_last_test_count", 0),
+                is_recording=bool(self.is_recording),
+                elapsed_text=f"{m:02d}:{s:02d}",
+                volume_level=float(getattr(self, "_last_volume_level", 0.0)),
+                warning_state=str(getattr(self, "_last_vol_warning_state", "normal")),
+                can_start=can_start,
+            )
+        except Exception:
+            pass
 
     def _on_open_dict_dialog(self):
         """音声認識補助辞書設定画面 (CustomTkinter版) をモーダル表示"""
@@ -5667,6 +5971,14 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 pass
             self.vu_after_id = None
+
+        self._unregister_hotkeys()
+        if self.mini_gui is not None:
+            try:
+                self.mini_gui.close()
+            except Exception:
+                pass
+            self.mini_gui = None
 
         if hasattr(self, "single_instance_locker") and self.single_instance_locker:
             self.single_instance_locker.release()

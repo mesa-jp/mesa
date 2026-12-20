@@ -326,13 +326,47 @@ class ConfigManager:
             }
             self.save_dictionary(default_dict)
 
+    VALID_MINIGUI_LAYOUTS = ("vertical", "horizontal")
+
     def _get_default_app_settings(self) -> dict:
         return {
             "input_device": None,
             "input_hostapi": None,
             "test_history": [],
             "include_consultation_time": True,
+            "hotkey_record_enabled": True,
+            "hotkey_minigui_enabled": True,
+            "minigui_topmost": True,
+            "minigui_layout": "vertical",
+            "minigui_pos": None,
         }
+
+    @classmethod
+    def _normalize_minigui_pos(cls, value) -> Optional[dict]:
+        """miniGUI 前回座標 {"x": int, "y": int} を安全に正規化する。"""
+        if not isinstance(value, dict):
+            return None
+        x = value.get("x")
+        y = value.get("y")
+        if isinstance(x, bool) or isinstance(y, bool):
+            return None
+        if isinstance(x, int) and isinstance(y, int):
+            return {"x": x, "y": y}
+        return None
+
+    @classmethod
+    def _normalize_ui_settings_fields(cls, data: dict) -> None:
+        """app_settings dict 内の Phase 2B UI/ショートカット項目を既定値で安全補完する。"""
+        for key in ("hotkey_record_enabled", "hotkey_minigui_enabled", "minigui_topmost"):
+            if key not in data or not isinstance(data.get(key), bool):
+                data[key] = True
+        layout = data.get("minigui_layout")
+        if layout not in cls.VALID_MINIGUI_LAYOUTS:
+            data["minigui_layout"] = "vertical"
+        if "minigui_pos" in data:
+            data["minigui_pos"] = cls._normalize_minigui_pos(data.get("minigui_pos"))
+        else:
+            data["minigui_pos"] = None
 
     def _quarantine_corrupt_app_settings(self, raw_bytes: bytes) -> str | None:
         """
@@ -464,6 +498,7 @@ class ConfigManager:
             data["test_history"] = []
         if "include_consultation_time" not in data or not isinstance(data["include_consultation_time"], bool):
             data["include_consultation_time"] = True
+        self._normalize_ui_settings_fields(data)
 
         return data, status, details
 
@@ -527,6 +562,56 @@ class ConfigManager:
         current["input_hostapi"] = input_hostapi
         current["test_history"] = test_history
         self.save_app_settings(current)
+
+    def get_ui_preferences(self) -> dict:
+        """Phase 2B のショートカット・miniGUI 設定を正規化済み dict で返却する。"""
+        current = self.load_app_settings()
+        return {
+            "hotkey_record_enabled": bool(current.get("hotkey_record_enabled", True)),
+            "hotkey_minigui_enabled": bool(current.get("hotkey_minigui_enabled", True)),
+            "minigui_topmost": bool(current.get("minigui_topmost", True)),
+            "minigui_layout": (
+                current.get("minigui_layout")
+                if current.get("minigui_layout") in self.VALID_MINIGUI_LAYOUTS
+                else "vertical"
+            ),
+            "minigui_pos": self._normalize_minigui_pos(current.get("minigui_pos")),
+        }
+
+    def save_ui_preferences(
+        self,
+        *,
+        hotkey_record_enabled: Optional[bool] = None,
+        hotkey_minigui_enabled: Optional[bool] = None,
+        minigui_topmost: Optional[bool] = None,
+        minigui_layout: Optional[str] = None,
+        minigui_pos: Optional[dict] = None,
+        update_minigui_pos: bool = False,
+    ) -> dict:
+        """指定された Phase 2B 設定項目のみを既存 app_settings へ安全にマージ保存する。"""
+        current = self.load_app_settings()
+        if hotkey_record_enabled is not None:
+            current["hotkey_record_enabled"] = bool(hotkey_record_enabled)
+        if hotkey_minigui_enabled is not None:
+            current["hotkey_minigui_enabled"] = bool(hotkey_minigui_enabled)
+        if minigui_topmost is not None:
+            current["minigui_topmost"] = bool(minigui_topmost)
+        if minigui_layout is not None:
+            if minigui_layout not in self.VALID_MINIGUI_LAYOUTS:
+                raise ValueError(f"Unsupported minigui_layout: {minigui_layout}")
+            current["minigui_layout"] = minigui_layout
+        if update_minigui_pos:
+            current["minigui_pos"] = self._normalize_minigui_pos(minigui_pos)
+        self.save_app_settings(current)
+        return self.get_ui_preferences()
+
+    def save_minigui_position(self, x: int, y: int) -> None:
+        """miniGUI の前回表示座標を安全に保存する。"""
+        if isinstance(x, bool) or isinstance(y, bool):
+            return
+        if not isinstance(x, int) or not isinstance(y, int):
+            return
+        self.save_ui_preferences(minigui_pos={"x": x, "y": y}, update_minigui_pos=True)
 
     def get_terms_consent_state(
         self, expected_version: str = CURRENT_TERMS_VERSION

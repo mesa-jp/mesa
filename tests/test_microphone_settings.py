@@ -478,7 +478,7 @@ class TestMicrophoneSettings(unittest.TestCase):
             self.assertTrue(app.is_recording)
 
             # 4つの設定メニューボタンがすべて disabled
-            self.assertEqual(len(app.settings_buttons), 4)
+            self.assertEqual(len(app.settings_buttons), 5)
             for btn in app.settings_buttons:
                 self.assertEqual(btn.cget("state"), "disabled")
 
