@@ -5388,6 +5388,7 @@ class MeSAPrototypeApp(ctk.CTk):
                     "CLIENT_INIT_ERROR", "ADC_AUTH_ERROR", "TEMPERATURE_UNSUPPORTED",
                     "ANTHROPIC_USE_CASE_REQUIRED", "AWS_ACCOUNT_VERIFYING",
                     "MODEL_NOT_AVAILABLE_FOR_ACCOUNT", "ZDR_RETENTION_CONFLICT",
+                    "HTTP_400", "CONTEXT_LENGTH_EXCEEDED",
                     "AMIVOICE_ERROR", "AMIVOICE_CONFIG_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
                 }
                 ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError", "ProviderApiError"}

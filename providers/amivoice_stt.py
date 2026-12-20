@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import re
 import time
 import urllib.parse
@@ -36,6 +37,9 @@ DEFAULT_MAX_PROFILE_WORDS_ENCODED_BYTES = 16 * 1024  # 16 KiB 安全上限
 _RE_ENGINE_NAME = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 _RE_SANITIZE_WORD = re.compile(r"[\r\n\t|]+")
 _RE_WHITESPACE = re.compile(r"\s+")
+_RE_MIME_TYPE = re.compile(r"^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$")
+
+_logger = logging.getLogger(__name__)
 
 
 def convert_dictionary_to_profile_words(
@@ -102,13 +106,25 @@ def convert_dictionary_to_profile_words(
     # 安全上限（エンコード後バイト長）を超えない範囲で先頭から採用
     accepted_pairs: list[str] = []
     current_encoded = ""
-    for pair in pairs:
+    dropped_count = 0
+    for idx, pair in enumerate(pairs):
         candidate = "|".join(accepted_pairs + [pair])
         encoded = urllib.parse.quote(candidate, safe="")
         if len(encoded.encode("ascii")) > max_encoded_bytes:
+            dropped_count = len(pairs) - idx
             break
         accepted_pairs.append(pair)
         current_encoded = encoded
+
+    if dropped_count > 0:
+        # 個人情報保護のため語句本文は出さず件数のみ警告記録する
+        _logger.warning(
+            "AmiVoice profileWords 上限超過のため補助辞書の一部を切り捨てました "
+            "(送信=%d件, 切り捨て=%d件, 上限=%d bytes)",
+            len(accepted_pairs),
+            dropped_count,
+            max_encoded_bytes,
+        )
 
     return current_encoded, len(accepted_pairs)
 
@@ -127,7 +143,8 @@ def build_amivoice_multipart_body(
     boundary = f"----MeSAAmiVoice{uuid.uuid4().hex}"
     crlf = b"\r\n"
     safe_name = re.sub(r'[\r\n"\\/]+', "_", (filename or "audio.ogg").strip()) or "audio.ogg"
-    safe_mime = (mime_type or "audio/ogg").strip()
+    raw_mime = re.sub(r"[\r\n]+", "", (mime_type or "audio/ogg")).strip()
+    safe_mime = raw_mime if _RE_MIME_TYPE.match(raw_mime) else "audio/ogg"
 
     parts = [
         f"--{boundary}".encode("ascii"),
@@ -171,7 +188,7 @@ def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: boo
                     speakers_order.append(label)
             if not word:
                 continue
-            eff_label = label or "speaker?"
+            eff_label = label or (turns[-1][0] if turns else "speaker?")
             if turns and turns[-1][0] == eff_label:
                 turns[-1][1].append(word)
             else:
@@ -451,8 +468,16 @@ class AmiVoiceSttProvider(SttProvider):
     def validate_config(self) -> None:
         if not self._api_key:
             raise ValueError("AmiVoice APIキーが設定されていません。設定画面から入力してください。")
-        # 厳格な ZDR (nolog) 強制: /v1/nolog/ 以外のエンドポイントは一切拒否 (Fail-Closed)
-        if not self.endpoint_url.startswith(AMIVOICE_ALLOWED_URL_PREFIX):
+        # 厳格な ZDR (nolog) 強制: 相対パス（/v1/nolog/../recognize 等）や余分なクエリも完全拒否 (Fail-Closed)
+        parsed = urllib.parse.urlparse(self.endpoint_url)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "acp-api.amivoice.com"
+            or parsed.path != "/v1/nolog/recognize"
+            or parsed.params != ""
+            or parsed.query != ""
+            or parsed.fragment != ""
+        ):
             raise ValueError(
                 f"AmiVoice の送信先はログ保存なしエンドポイント ({AMIVOICE_NOLOG_URL}) のみ許可されています。"
             )
@@ -518,20 +543,48 @@ class AmiVoiceSttProvider(SttProvider):
         }
 
         t0 = time.perf_counter()
-        if self._http_client is not None:
-            resp = self._http_client.post(
-                self.endpoint_url,
-                content=body,
-                headers=headers,
-                timeout=self.timeout_sec,
-            )
-        else:
-            with httpx.Client(timeout=self.timeout_sec) as client:
-                resp = client.post(
+        try:
+            if self._http_client is not None:
+                resp = self._http_client.post(
                     self.endpoint_url,
                     content=body,
                     headers=headers,
+                    timeout=self.timeout_sec,
                 )
+            else:
+                # リダイレクト先への Bearer トークン送出防止のため follow_redirects=False を明示
+                with httpx.Client(timeout=self.timeout_sec, follow_redirects=False) as client:
+                    resp = client.post(
+                        self.endpoint_url,
+                        content=body,
+                        headers=headers,
+                    )
+        except httpx.TimeoutException as exc:
+            raise ProviderApiError(
+                provider="amivoice",
+                message="AmiVoice 音声認識タイムアウト",
+                detail=(
+                    "エラー：タイムアウト（AmiVoice 音声認識中）\n"
+                    "AmiVoice サーバーからの文字起こし応答待機時間が上限を超えました。"
+                    "録音時間を短くするか、通信環境をご確認のうえ再度お試しください。元音声は安全に保持されています。"
+                ),
+                error_code="TIMEOUT",
+                error_type="TimeoutException",
+                error_category="NETWORK_ERROR",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderApiError(
+                provider="amivoice",
+                message="AmiVoice ネットワーク接続エラー",
+                detail=(
+                    "エラー：ネットワーク接続失敗（AmiVoice 音声認識中）\n"
+                    "AmiVoice サーバー（acp-api.amivoice.com）への接続を確立できませんでした。"
+                    "PC のインターネット接続やプロキシ設定をご確認ください。元音声は安全に保持されています。"
+                ),
+                error_code="NETWORK_ERROR",
+                error_type="RequestError",
+                error_category="NETWORK_ERROR",
+            ) from exc
         elapsed = time.perf_counter() - t0
 
         if resp.status_code >= 400:
@@ -570,6 +623,19 @@ class AmiVoiceSttProvider(SttProvider):
             )
 
         parsed = format_amivoice_transcript(data, diarization_enabled=self.diarization_enabled)
+        if not (parsed.text or "").strip():
+            raise ProviderApiError(
+                provider="amivoice",
+                message="発話が検出されませんでした（無音・音量不足）",
+                detail=(
+                    "音声から文字起こしテキストを取得できませんでした（無音または音量が小さすぎる可能性があります）。\n"
+                    "マイクのミュート状態・入力音量をご確認のうえ、再度お試しください。元音声は安全に保持されています。"
+                ),
+                error_code="EMPTY_TRANSCRIPT",
+                error_type="SttEmptyResult",
+                error_category="API_ERROR",
+                status_code=resp.status_code,
+            )
         return SttResult(
             text=parsed.text,
             raw_text=parsed.raw_text,
@@ -606,7 +672,8 @@ class AmiVoiceSttProvider(SttProvider):
                     timeout=ping_timeout,
                 )
             else:
-                with httpx.Client(timeout=ping_timeout) as client:
+                # リダイレクト先への Bearer トークン送出防止のため follow_redirects=False を明示
+                with httpx.Client(timeout=ping_timeout, follow_redirects=False) as client:
                     resp = client.post(
                         self.endpoint_url,
                         content=body,
