@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from enum import Enum
+import sys
 from typing import Iterable, Optional
 
 import keyring
@@ -72,9 +73,58 @@ class ProfileCredentialStore:
         ref = (credential_ref or "").strip()
         if not ref:
             raise ValueError("credential_ref が空です。")
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in ref) or ":part" in ref.lower():
+            raise ValueError("credential_ref に不正な制御文字または予約サフィックスが含まれています。")
         if slot == CredentialSlot.PRIMARY:
             return ref
         return f"{ref}:{slot.value}"
+
+    def _ensure_secure_default_backend(self) -> None:
+        """本番デフォルト keyring 利用時 (Windows) に WinVaultKeyring 以外への平文保存を防止する。"""
+        if self._keyring is not keyring or sys.platform != "win32":
+            return
+        try:
+            backend = self._keyring.get_keyring()
+            from keyring.backends.Windows import WinVaultKeyring
+            if not isinstance(backend, WinVaultKeyring):
+                raise RuntimeError(
+                    f"安全でない keyring バックエンド ({type(backend).__name__}) のため API キー保存を拒否しました。"
+                )
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(
+                f"Windows 資格情報マネージャーの検証に失敗したため API キー保存を拒否しました: {exc}"
+            ) from exc
+
+    def _read_existing_chunk_count(self, acct: str) -> int:
+        try:
+            existing = self._keyring.get_password(self.service_name, acct)
+            return self._parse_chunk_count(existing)
+        except Exception:
+            return 0
+
+    def _cleanup_chunk_range(self, acct: str, start_idx: int, end_idx_exclusive: int) -> None:
+        for idx in range(max(0, start_idx), max(0, end_idx_exclusive)):
+            try:
+                self._keyring.delete_password(self.service_name, self._chunk_account_name(acct, idx))
+            except Exception:
+                pass
+
+    def _cleanup_orphan_chunks(self, acct: str) -> None:
+        """破損マーカーまたはエントリ不在時でも :part0 から連続残存する旧チャンクを掃除する。"""
+        for idx in range(MAX_SECRET_CHUNKS):
+            part_acct = self._chunk_account_name(acct, idx)
+            try:
+                exists = self._keyring.get_password(self.service_name, part_acct)
+            except Exception:
+                exists = None
+            if exists is None:
+                break
+            try:
+                self._keyring.delete_password(self.service_name, part_acct)
+            except Exception:
+                pass
 
     @staticmethod
     def _chunk_account_name(account: str, index: int) -> str:
@@ -136,14 +186,25 @@ class ProfileCredentialStore:
             return []
 
         utf16_len = len(cleaned.encode("utf-16-le"))
+        self._ensure_secure_default_backend()
+        old_chunk_count = self._read_existing_chunk_count(acct)
+
         if utf16_len <= MAX_SINGLE_ENTRY_UTF16_BYTES and not cleaned.startswith(CHUNKED_SECRET_PREFIX):
             self._keyring.set_password(self.service_name, acct, cleaned)
+            # 旧長尺保存時のオーファンチャンク残留を防止（新値の保存成功後に掃除）
+            if old_chunk_count > 0:
+                self._cleanup_chunk_range(acct, 0, old_chunk_count)
+            elif old_chunk_count < 0:
+                self._cleanup_orphan_chunks(acct)
             return [acct]
 
         chunks = _split_secret_for_windows_keyring(cleaned, CHUNK_MAX_UTF16_BYTES)
         if len(chunks) > MAX_SECRET_CHUNKS:
             raise ValueError(f"秘密値が長すぎるため保存できません (chunks={len(chunks)}).")
 
+        # 注: Windows CredWrite に複数エントリ横断のトランザクションはないため、
+        # 新マーカー書込成功後にのみ縮小分の旧チャンクを削除する。
+        # 途中失敗時は新規書込分をロールバックし、読出側は破損検知で Fail-Closed とする。
         written: list[str] = []
         try:
             for idx, chunk in enumerate(chunks):
@@ -153,7 +214,6 @@ class ProfileCredentialStore:
             marker = f"{CHUNKED_SECRET_PREFIX}{len(chunks)}"
             self._keyring.set_password(self.service_name, acct, marker)
             written.append(acct)
-            return written
         except Exception:
             for w_acct in reversed(written):
                 try:
@@ -162,26 +222,36 @@ class ProfileCredentialStore:
                     pass
             raise
 
+        if old_chunk_count > len(chunks):
+            self._cleanup_chunk_range(acct, len(chunks), old_chunk_count)
+        elif old_chunk_count < 0:
+            # 破損マーカーで以前の長さが不明な場合、新チャンク範囲外に残る断片を掃除
+            for idx in range(len(chunks), MAX_SECRET_CHUNKS):
+                part_acct = self._chunk_account_name(acct, idx)
+                try:
+                    exists = self._keyring.get_password(self.service_name, part_acct)
+                except Exception:
+                    exists = None
+                if exists is None:
+                    break
+                try:
+                    self._keyring.delete_password(self.service_name, part_acct)
+                except Exception:
+                    pass
+        return written
+
     def delete_account_secret(self, account: str, *, raise_on_error: bool = False) -> bool:
-        """アカウント名を指定して秘密値を削除する（分割保存時は全チャンクも含めて削除）。"""
+        """アカウント名を指定して秘密値を削除する（分割保存・破損マーカー・孤立チャンクも含めて削除）。"""
         acct = (account or "").strip()
         if not acct:
             return False
 
-        chunk_count = 0
-        try:
-            existing = self._keyring.get_password(self.service_name, acct)
-            parsed = self._parse_chunk_count(existing)
-            if parsed > 0:
-                chunk_count = parsed
-        except Exception:
-            chunk_count = 0
-
-        for idx in range(chunk_count):
-            try:
-                self._keyring.delete_password(self.service_name, self._chunk_account_name(acct, idx))
-            except Exception:
-                pass
+        parsed = self._read_existing_chunk_count(acct)
+        if parsed > 0:
+            self._cleanup_chunk_range(acct, 0, parsed)
+        else:
+            # 破損マーカー (parsed < 0) またはメイン不在時でも孤立チャンク断片を掃除
+            self._cleanup_orphan_chunks(acct)
 
         try:
             self._keyring.delete_password(self.service_name, acct)

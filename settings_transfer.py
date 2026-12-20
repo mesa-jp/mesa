@@ -27,6 +27,7 @@ from version import APP_VERSION
 BACKUP_FORMAT = "mesa_settings_backup"
 BACKUP_SCHEMA_VERSION = 1
 MAX_BACKUP_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
+MAX_SCAN_DEPTH = 32
 
 # Strict allowlist of transferable app_settings.json keys
 EXPORTABLE_GENERAL_SETTING_KEYS: tuple[str, ...] = (
@@ -52,7 +53,10 @@ FORBIDDEN_KEY_FRAGMENTS: tuple[str, ...] = (
     "password",
     "credential",
     "profiles",
+    "profile_id",
     "terms_consent",
+    "security",
+    "endpoint",
     "hmac",
 )
 
@@ -129,7 +133,11 @@ class ParsedSettingsBackup:
         return "\n".join(lines)
 
 
-def _scan_for_forbidden_keys(obj: Any, path: str = "$") -> None:
+def _scan_for_forbidden_keys(obj: Any, path: str = "$", *, _depth: int = 0) -> None:
+    if _depth > MAX_SCAN_DEPTH:
+        raise SettingsTransferError(
+            f"バックアップファイルの階層が深すぎます（上限 {MAX_SCAN_DEPTH} 階層）。"
+        )
     if isinstance(obj, dict):
         for raw_key, value in obj.items():
             key_str = str(raw_key)
@@ -139,10 +147,10 @@ def _scan_for_forbidden_keys(obj: Any, path: str = "$") -> None:
                     raise SettingsTransferError(
                         f"安全のため、認証情報や禁止キー（{key_str}）を含むバックアップは読み込めません。"
                     )
-            _scan_for_forbidden_keys(value, f"{path}.{key_str}")
+            _scan_for_forbidden_keys(value, f"{path}.{key_str}", _depth=_depth + 1)
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
-            _scan_for_forbidden_keys(item, f"{path}[{idx}]")
+            _scan_for_forbidden_keys(item, f"{path}[{idx}]", _depth=_depth + 1)
 
 
 def _validate_dictionary_section(raw: Any) -> dict:
@@ -205,7 +213,7 @@ def _validate_general_settings_section(raw: Any) -> dict:
             cleaned[key] = value
 
     if not cleaned:
-        raise SettingsTransferError("一般設定に有効なインポート対象項目がありません。")
+        raise SettingsTransferError("一般設定に有効な設定項目が含まれていません。")
     return cleaned
 
 
@@ -281,7 +289,8 @@ def parse_and_validate_backup(file_path: str | Path) -> ParsedSettingsBackup:
         raise SettingsTransferError("バックアップファイルのサイズが大きすぎます（上限 2 MB）。")
 
     try:
-        raw_text = path.read_text(encoding="utf-8")
+        # Windows メモ帳等で保存された UTF-8 (BOM 付き) バックアップにも対応
+        raw_text = path.read_text(encoding="utf-8-sig")
         data = json.loads(raw_text)
     except Exception as exc:
         raise SettingsTransferError(f"JSON ファイルとして読み込めませんでした: {exc}") from exc
@@ -319,10 +328,15 @@ def parse_and_validate_backup(file_path: str | Path) -> ParsedSettingsBackup:
     if prompt is None and dictionary is None and general_settings is None:
         raise SettingsTransferError("インポート可能な項目が 1 つも含まれていません。")
 
+    raw_app_version = data.get("app_version")
+    raw_exported_at = data.get("exported_at")
+    app_version = raw_app_version.strip() if isinstance(raw_app_version, str) else ""
+    exported_at = raw_exported_at.strip() if isinstance(raw_exported_at, str) else ""
+
     return ParsedSettingsBackup(
         source_path=str(path),
-        app_version=str(data.get("app_version") or ""),
-        exported_at=str(data.get("exported_at") or ""),
+        app_version=app_version,
+        exported_at=exported_at,
         prompt=prompt,
         dictionary=dictionary,
         general_settings=general_settings,
@@ -340,6 +354,20 @@ def apply_settings_backup(
     """Apply validated backup sections selectively without touching keys or device state."""
     applied: List[str] = []
 
+    # 半適用防止: 一般設定を書き込む前に読み込み・保存可否を先回り検証する
+    preloaded_settings: Optional[dict] = None
+    if apply_general_settings and backup.general_settings is not None:
+        if (
+            hasattr(config_manager, "is_app_settings_save_permitted")
+            and not config_manager.is_app_settings_save_permitted()
+        ):
+            raise SettingsTransferError(
+                "app_settings.json が破損または読み込み不能な状態のため、インポートを中止しました。"
+            )
+        preloaded_settings = config_manager.load_app_settings()
+        if not isinstance(preloaded_settings, dict):
+            raise SettingsTransferError("現在の一般設定を読み込めなかったため、インポートを中止しました。")
+
     if apply_prompt and backup.prompt is not None:
         config_manager.save_soap_instructions(backup.prompt)
         applied.append("prompt")
@@ -348,12 +376,11 @@ def apply_settings_backup(
         config_manager.save_dictionary(backup.dictionary)
         applied.append("dictionary")
 
-    if apply_general_settings and backup.general_settings is not None:
-        current = config_manager.load_app_settings()
+    if apply_general_settings and backup.general_settings is not None and preloaded_settings is not None:
         for key in EXPORTABLE_GENERAL_SETTING_KEYS:
             if key in backup.general_settings:
-                current[key] = backup.general_settings[key]
-        config_manager.save_app_settings(current)
+                preloaded_settings[key] = backup.general_settings[key]
+        config_manager.save_app_settings(preloaded_settings)
         applied.append("general_settings")
 
     return applied

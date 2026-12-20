@@ -1,7 +1,9 @@
 import os
 import re
+import sys
 import logging
 import threading
+import urllib.parse
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -15,10 +17,11 @@ class PrivacySanitizingFilter(logging.Filter):
     # 実行時に登録された秘密値（固有プレフィックスを持たない AmiVoice APIキー等の完全一致マスク用）
     _SECRETS_LOCK = threading.Lock()
     _REGISTERED_SECRETS: set[str] = set()
+    _SORTED_SECRETS: tuple[str, ...] = ()
     _MIN_REGISTERED_SECRET_LEN: int = 8
 
-    # 1. Bearer認証トークン (Google ya29/AQ、Amazon Bedrock ABSK...=、AmiVoice Bearer 等を一体としてマスク)
-    _RE_BEARER = re.compile(r'(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+')
+    # 1. Bearer認証トークン (Google ya29/AQ、Amazon Bedrock ABSK...=、URLエンコード混在、AmiVoice Bearer 等)
+    _RE_BEARER = re.compile(r'(?i)\bbearer\s+(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=-])+')
     _RE_TOKEN = _RE_BEARER  # 後方互換性エイリアス
 
     # 2. 従来型Google APIキー: AIza...
@@ -30,8 +33,8 @@ class PrivacySanitizingFilter(logging.Filter):
     # 4. OAuthアクセストークン: ya29.... (Bearer表記なしで単独出現する場合も捕捉)
     _RE_YA29_TOKEN = re.compile(r'\bya29\.[0-9A-Za-z-_]+(?:\.[0-9A-Za-z-_]+)*')
 
-    # 5. Amazon Bedrock APIキー (ABSK...) および AWS IAM アクセスキー ID (AKIA... / ASIA...)
-    _RE_BEDROCK_KEY = re.compile(r'\bABSK[A-Za-z0-9._~+/=-]+')
+    # 5. Amazon Bedrock APIキー (ABSK... / URLエンコード混在対応) および AWS IAM アクセスキー ID
+    _RE_BEDROCK_KEY = re.compile(r'\bABSK(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9._~+/=-])+')
     _RE_AWS_ACCESS_KEY = re.compile(r'\b(?:AKIA|ASIA)[0-9A-Z]{16}\b')
 
     # 6. AmiVoice フォーム/クエリ形式の認証パラメータ (u=<token>)
@@ -40,40 +43,55 @@ class PrivacySanitizingFilter(logging.Filter):
     # 7. タイムスタンプ付き音声ファイル名パターン (rec_YYYYMMDD_HHMMSS... / YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS...)
     _RE_REC_FNAME = re.compile(r'[^\s\\/:*?"<>|]+\.(?:wav|ogg|mp3|m4a|flac|wma|aac)', re.IGNORECASE)
 
-    # 8. Windows User profile directory path
-    _RE_USER_PATH = re.compile(r'(?i)[a-z]:[/\\]users[/\\][^/\\]+(?:[/\\]|$)')
+    # 8. Windows User profile directory path (単一・二重バックスラッシュ/スラッシュ、引用符区切り、スペース入り名対応)
+    _RE_USER_PATH = re.compile(
+        r'(?i)[a-z]:(?:[/\\]{1,2})users(?:[/\\]{1,2})[^/\\"\'\r\n<>|*?]+(?:[/\\]{1,2}|(?=["\'\r\n<>|*?]|$))'
+    )
+
+    @classmethod
+    def _rebuild_sorted_secrets_locked(cls) -> None:
+        cls._SORTED_SECRETS = tuple(sorted(cls._REGISTERED_SECRETS, key=len, reverse=True))
 
     @classmethod
     def register_secret(cls, secret: str) -> None:
-        """実行時シークレットを完全一致マスク対象へ登録する（空・短すぎる文字列は無視）。"""
+        """実行時シークレット（および URL エンコード形）を完全一致マスク対象へ登録する。"""
         if not isinstance(secret, str):
             return
         cleaned = secret.strip()
         if len(cleaned) < cls._MIN_REGISTERED_SECRET_LEN:
             return
+        encoded = urllib.parse.quote(cleaned, safe="")
         with cls._SECRETS_LOCK:
             cls._REGISTERED_SECRETS.add(cleaned)
+            if encoded and encoded != cleaned:
+                cls._REGISTERED_SECRETS.add(encoded)
+            cls._rebuild_sorted_secrets_locked()
 
     @classmethod
     def unregister_secret(cls, secret: str) -> None:
         if not isinstance(secret, str):
             return
         cleaned = secret.strip()
+        encoded = urllib.parse.quote(cleaned, safe="")
         with cls._SECRETS_LOCK:
             cls._REGISTERED_SECRETS.discard(cleaned)
+            if encoded and encoded != cleaned:
+                cls._REGISTERED_SECRETS.discard(encoded)
+            cls._rebuild_sorted_secrets_locked()
 
     @classmethod
     def clear_registered_secrets(cls) -> None:
         with cls._SECRETS_LOCK:
             cls._REGISTERED_SECRETS.clear()
+            cls._SORTED_SECRETS = ()
 
     @classmethod
     def sanitize_text(cls, text: str) -> str:
         if not isinstance(text, str):
             return text
-        # 0. 登録済みシークレットの完全一致置換（長い順に置換して部分一致漏れを防ぐ）
+        # 0. 登録済みシークレットの完全一致置換（キャッシュ済み長順タプルで軽量置換）
         with cls._SECRETS_LOCK:
-            secrets_snapshot = sorted(cls._REGISTERED_SECRETS, key=len, reverse=True) if cls._REGISTERED_SECRETS else ()
+            secrets_snapshot = cls._SORTED_SECRETS
         for sec in secrets_snapshot:
             if sec in text:
                 text = text.replace(sec, '***[MASKED]')
@@ -132,8 +150,11 @@ def get_safe_error_summary(err: Exception) -> str:
         return "不明なエラー"
     err_str = str(err)
 
-    # 典型的なHTTPステータスやAPIエラーコードの抽出
-    status_match = re.search(r'\b(400|401|403|404|408|429|500|502|503|504)\b', err_str)
+    # 典型的なHTTPステータスやAPIエラーコードの抽出（bytes/lines/ms 等の単位数値は除外）
+    status_match = re.search(
+        r'(?i)(?<!line\s)(?<!row\s)\b(400|401|403|404|408|429|500|502|503|504)\b(?!\s*(?:bytes?|kb|mb|gb|lines?|ms|sec|s|px)\b)',
+        err_str,
+    )
     if status_match:
         code = status_match.group(1)
         code_names = {
@@ -181,10 +202,12 @@ def setup_logger():
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
-    # Check if existing file handler points to current log_path
+    # Check if existing file handler points to current log_path (Windows case-insensitive safe)
+    target_log_norm = os.path.normcase(str(log_path.resolve()))
     has_current_file_handler = any(
         isinstance(h, (RotatingFileHandler, logging.FileHandler))
-        and getattr(h, "baseFilename", None) == str(log_path.resolve())
+        and getattr(h, "baseFilename", None)
+        and os.path.normcase(os.path.abspath(str(getattr(h, "baseFilename")))) == target_log_norm
         for h in logger.handlers
     )
     if has_current_file_handler:
@@ -207,10 +230,11 @@ def setup_logger():
     handler.addFilter(sanitizer)
     logger.addHandler(handler)
 
-    # Console stream handler
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(formatter)
-    console_handler.addFilter(sanitizer)
-    logger.addHandler(console_handler)
+    # Console stream handler (skip safely in windowed PyInstaller builds where sys.stderr is None)
+    if sys.stderr is not None:
+        console_handler = logging.StreamHandler()
+        console_handler.setFormatter(formatter)
+        console_handler.addFilter(sanitizer)
+        logger.addHandler(console_handler)
 
     return logger
