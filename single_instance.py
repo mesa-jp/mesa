@@ -4,7 +4,6 @@ Ensures only one instance of MeSA can run at any given time.
 """
 
 import sys
-import os
 
 if sys.platform == "win32":
     import ctypes
@@ -48,9 +47,13 @@ class SingleInstanceLocker:
             self.is_locked = True
             return True, "OK"
 
+        if self.mutex is not None and self.is_locked:
+            return True, "OK"
+
         try:
             # Create or open named mutex
             # Passing True means initial ownership is requested
+            ctypes.set_last_error(0)
             self.mutex = kernel32.CreateMutexW(None, True, self.app_id)
             last_error = ctypes.get_last_error()
 

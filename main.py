@@ -4187,7 +4187,7 @@ class MeSAPrototypeApp(ctk.CTk):
         """未署名音声の送信確認モーダルを表示（TEST環境）"""
         if getattr(self, "auto_consent_unsigned", False) or os.environ.get("MESA_AUTO_CONSENT_UNSIGNED") == "1":
             return True
-        if os.environ.get("MESA_RECORDS_DIR"):
+        if not getattr(sys, "frozen", False) and os.environ.get("MESA_RECORDS_DIR"):
             if hasattr(messagebox.askyesno, "assert_called") or hasattr(messagebox.askyesno, "return_value"):
                 pass
             else:
@@ -4308,13 +4308,17 @@ class MeSAPrototypeApp(ctk.CTk):
         self.set_status("その他設定を保存・反映しました", level="normal")
 
     def _on_settings_backup_imported(self, applied_sections: list[str]):
+        hotkey_results = None
         if "general_settings" in applied_sections:
             prefs = self.config_manager.get_ui_preferences()
             self._apply_hotkey_preferences(prefs)
+            if self.hotkey_manager is not None:
+                hotkey_results = self.hotkey_manager.last_results
             if self.mini_gui is not None:
                 self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
                 self.mini_gui.set_layout(str(prefs.get("minigui_layout", "vertical")))
         self.set_status("設定バックアップをインポートしました", level="normal")
+        return hotkey_results
 
     # ------------------------------------------------------------------
     # Phase 2B: グローバルショートカット & miniGUI 連携
@@ -5388,7 +5392,12 @@ class MeSAPrototypeApp(ctk.CTk):
                     "CLIENT_INIT_ERROR", "ADC_AUTH_ERROR", "TEMPERATURE_UNSUPPORTED",
                     "ANTHROPIC_USE_CASE_REQUIRED", "AWS_ACCOUNT_VERIFYING",
                     "MODEL_NOT_AVAILABLE_FOR_ACCOUNT", "ZDR_RETENTION_CONFLICT",
+                    "HTTP_400", "CONTEXT_LENGTH_EXCEEDED",
                     "AMIVOICE_ERROR", "AMIVOICE_CONFIG_ERROR", "EMPTY_TRANSCRIPT", "BEDROCK_ERROR",
+                    "INVALID_ENVIRONMENT", "VALIDATOR_MISSING", "INVALID_VALIDATOR",
+                    "VALIDATION_EXCEPTION", "INVALID_VALIDATION_RESULT", "UNKNOWN_STATUS",
+                    "INVALID_DETAILS", "PERMISSION_CHECK_EXCEPTION", "PROVENANCE_REJECTED",
+                    "INVALID_PCM_PAYLOAD", "PCM_PAYLOAD_MISSING", "COMPRESSION_DENIED",
                 }
                 ALLOWED_TYPES = {"TimeoutException", "APIError", "RequestError", "UnexpectedException", "AuthError", "ProviderApiError"}
 

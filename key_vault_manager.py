@@ -11,7 +11,9 @@ Windows 資格情報マネージャー（keyring / WinVaultKeyring）を利用�
 """
 
 import os
+import hmac
 import json
+import math
 import time
 import secrets
 import hashlib
@@ -120,7 +122,7 @@ class KeyringVaultManager:
         6. 現行スキーマ(v1)必須フィールド検証:
            - key_id: 16文字の16進数文字列
            - hmac_key: 64文字の16進数文字列
-           - created_at: int または float
+           - created_at: 任意（省略 / None 可）。指定時は int または有限の float
            いずれか不一致 -> CORRUPT
         7. 全て正常 -> VALID
         """
@@ -163,8 +165,11 @@ class KeyringVaultManager:
             return _ParsedPayload(_PayloadStatus.CORRUPT, raw_str=raw_str)
 
         created_at = data.get("created_at")
-        if created_at is not None and type(created_at) not in (int, float):
-            return _ParsedPayload(_PayloadStatus.CORRUPT, raw_str=raw_str)
+        if created_at is not None:
+            if type(created_at) is float and not math.isfinite(created_at):
+                return _ParsedPayload(_PayloadStatus.CORRUPT, raw_str=raw_str)
+            if type(created_at) not in (int, float):
+                return _ParsedPayload(_PayloadStatus.CORRUPT, raw_str=raw_str)
 
         return _ParsedPayload(_PayloadStatus.VALID, key_info=data, raw_str=raw_str)
 
@@ -185,8 +190,16 @@ class KeyringVaultManager:
             raw = keyring.get_password(self.service_name, username)
             return self._inspect_payload_string(raw)
         except Exception as e:
+            if getattr(e, "winerror", None) == 1168:
+                return _ParsedPayload(_PayloadStatus.NOT_FOUND)
+            try:
+                from keyring.errors import PasswordDeleteError
+                if isinstance(e, PasswordDeleteError):
+                    return _ParsedPayload(_PayloadStatus.NOT_FOUND)
+            except Exception:
+                pass
             err_str = str(e).lower()
-            if "1168" in err_str or "not found" in err_str or "element not found" in err_str:
+            if "element not found" in err_str or "not found" in err_str:
                 return _ParsedPayload(_PayloadStatus.NOT_FOUND)
             return _ParsedPayload(_PayloadStatus.ACCESS_ERROR, raw_error=e)
 
@@ -236,7 +249,7 @@ class KeyringVaultManager:
         # 優先順位 5: 両方正常
         if prim.status == _PayloadStatus.VALID and bak.status == _PayloadStatus.VALID:
             if (prim.key_info.get("key_id") == bak.key_info.get("key_id") and
-                prim.key_info.get("hmac_key") == bak.key_info.get("hmac_key")):
+                hmac.compare_digest(str(prim.key_info.get("hmac_key") or ""), str(bak.key_info.get("hmac_key") or ""))):
                 self.active_key_info = prim.key_info
                 return VaultStatus.HEALTHY, prim.key_info
             else:
@@ -250,7 +263,7 @@ class KeyringVaultManager:
                 read_bak = self._fetch_key_payload(BACKUP_KEY_USERNAME)
                 if (read_bak.status == _PayloadStatus.VALID and
                     read_bak.key_info.get("key_id") == prim.key_info.get("key_id") and
-                    read_bak.key_info.get("hmac_key") == prim.key_info.get("hmac_key")):
+                    hmac.compare_digest(str(read_bak.key_info.get("hmac_key") or ""), str(prim.key_info.get("hmac_key") or ""))):
                     self.active_key_info = prim.key_info
                     return VaultStatus.HEALTHY, prim.key_info
             except Exception:
@@ -265,7 +278,7 @@ class KeyringVaultManager:
                 read_prim = self._fetch_key_payload(PRIMARY_KEY_USERNAME)
                 if (read_prim.status == _PayloadStatus.VALID and
                     read_prim.key_info.get("key_id") == bak.key_info.get("key_id") and
-                    read_prim.key_info.get("hmac_key") == bak.key_info.get("hmac_key")):
+                    hmac.compare_digest(str(read_prim.key_info.get("hmac_key") or ""), str(bak.key_info.get("hmac_key") or ""))):
                     self.active_key_info = bak.key_info
                     return VaultStatus.RESTORED_FROM_BACKUP, bak.key_info
             except Exception:
@@ -304,7 +317,7 @@ class KeyringVaultManager:
             read_prim = self._fetch_key_payload(PRIMARY_KEY_USERNAME)
             if (read_prim.status == _PayloadStatus.VALID and
                 read_prim.key_info.get("key_id") == key_id and
-                read_prim.key_info.get("hmac_key") == key_hex):
+                hmac.compare_digest(str(read_prim.key_info.get("hmac_key") or ""), key_hex)):
                 prim_ok = True
         except Exception:
             prim_ok = False
@@ -320,16 +333,19 @@ class KeyringVaultManager:
             read_bak = self._fetch_key_payload(BACKUP_KEY_USERNAME)
             if (read_bak.status == _PayloadStatus.VALID and
                 read_bak.key_info.get("key_id") == key_id and
-                read_bak.key_info.get("hmac_key") == key_hex):
+                hmac.compare_digest(str(read_bak.key_info.get("hmac_key") or ""), key_hex)):
                 bak_ok = True
         except Exception:
             bak_ok = False
 
-        self.active_key_info = payload_dict
         if prim_ok and bak_ok:
+            self.active_key_info = payload_dict
             return VaultStatus.HEALTHY, payload_dict
-        else:
-            return VaultStatus.DEGRADED_BACKUP_FAILED, payload_dict
+        # DEGRADED_BACKUP_FAILED は is_transmission_permitted() == False のため
+        # インスタンス状態 active_key_info は安全側 (None) とする。
+        # （戻り値 payload_dict は既存契約・単体テスト互換のため維持）
+        self.active_key_info = None
+        return VaultStatus.DEGRADED_BACKUP_FAILED, payload_dict
 
     def reissue_vault_keys(self, config_dir: str) -> Tuple[VaultStatus, Optional[Dict[str, Any]]]:
         """
@@ -410,7 +426,8 @@ class KeyringVaultManager:
             try:
                 wav_files = [f for f in os.listdir(records_dir) if f.lower().endswith(".wav")]
             except Exception:
-                wav_files = []
+                # 録音フォルダの読み取り失敗を「録音なし」と誤認させない (Fail-Closed)
+                return DetectionDecision.INDETERMINATE_INIT_STATE
 
         profiles_dat = os.path.join(config_dir, "profiles.dat")
         has_config = os.path.exists(profiles_dat)

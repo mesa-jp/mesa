@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from enum import Enum
 import os
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
@@ -15,6 +16,7 @@ from google import genai
 from google.auth import exceptions as google_auth_exceptions
 from google.genai import errors, types
 
+from app_logger import PrivacySanitizingFilter
 from model_catalog import (
     compare_configured_and_actual_model,
     extract_model_version,
@@ -95,14 +97,12 @@ def run_gemini_audio_inference(
     candidates = getattr(response, "candidates", None) if response else None
     finish_reason = None
     if candidates and len(candidates) > 0:
-        finish_reason = getattr(candidates[0], "finish_reason", None)
-
-    raw_response_text = getattr(response, "text", None) if response else None
-    response_text = (
-        raw_response_text.strip()
-        if (raw_response_text and isinstance(raw_response_text, str))
-        else ""
-    )
+        raw_finish_reason = getattr(candidates[0], "finish_reason", None)
+        finish_reason = (
+            raw_finish_reason.value
+            if isinstance(raw_finish_reason, Enum)
+            else raw_finish_reason
+        )
 
     source_retained = os.path.exists(wav_filepath) if wav_filepath else False
 
@@ -114,6 +114,8 @@ def run_gemini_audio_inference(
                 "finish_reason": None,
                 "message": "AI モデルから候補（candidates）が返されませんでした。",
                 "detail": "応答に生成候補が含まれていません。元音声は安全に保持されています。",
+                "error_code": "API_ERROR",
+                "error_type": "APIError",
                 "source_retained": source_retained,
             },
             temp_val,
@@ -127,10 +129,22 @@ def run_gemini_audio_inference(
                 "finish_reason": finish_reason,
                 "message": f"AI モデルの生成が完了しませんでした（finish_reason: {finish_reason}）。",
                 "detail": f"AI生成の中断理由が '{finish_reason}' のため、SOAP下書きの反映を取り消しました。元音声は安全に保持されています。",
+                "error_code": "API_ERROR",
+                "error_type": "APIError",
                 "source_retained": source_retained,
             },
             temp_val,
         )
+
+    try:
+        raw_response_text = getattr(response, "text", None) if response else None
+    except Exception:
+        raw_response_text = None
+    response_text = (
+        raw_response_text.strip()
+        if (raw_response_text and isinstance(raw_response_text, str))
+        else ""
+    )
 
     if not response_text:
         return (
@@ -140,6 +154,8 @@ def run_gemini_audio_inference(
                 "finish_reason": finish_reason,
                 "message": "AI モデルから空の応答が返されました。",
                 "detail": "生成されたテキストが空でした。元音声は安全に保持されています。",
+                "error_code": "API_ERROR",
+                "error_type": "APIError",
                 "source_retained": source_retained,
             },
             temp_val,
@@ -219,6 +235,9 @@ class GeminiSoapProvider(SoapProvider):
         else:
             raise ValueError(f"不明な環境設定です: {self.profile.environment}")
 
+        if not str(getattr(self.profile, "model", "") or "").strip():
+            raise ValueError("モデル名が設定されていません。接続設定画面からモデルを選択してください。")
+
     def _initialize_client(self) -> Any:
         http_opts = {"timeout": self._timeout_ms} if self._timeout_ms else None
         if self.profile.provider == "google_ai_studio":
@@ -230,6 +249,7 @@ class GeminiSoapProvider(SoapProvider):
             )
             if not api_key:
                 raise ValueError("APIキーが設定されていません。設定画面から入力してください。")
+            PrivacySanitizingFilter.register_secret(api_key)
             return self._genai_client_factory(api_key=api_key, http_options=http_opts)
 
         if self.profile.provider == "vertex_ai":
@@ -259,7 +279,8 @@ class GeminiSoapProvider(SoapProvider):
         except Exception:
             pass
         if self.profile.provider == "vertex_ai":
-            return f"{self.profile.region}-aiplatform.googleapis.com"
+            region = self.profile.region or "asia-northeast1"
+            return f"{region}-aiplatform.googleapis.com"
         return "generativelanguage.googleapis.com"
 
     def get_connection_info(self) -> dict[str, Any]:
@@ -313,7 +334,7 @@ class GeminiSoapProvider(SoapProvider):
                 classified = {
                     "error_code": "API_ERROR",
                     "message": "AI通信エラー",
-                    "detail": f"エラー：API通信エラー\n{e}",
+                    "detail": f"エラー：API通信エラー\n{PrivacySanitizingFilter.sanitize_text(str(e))}",
                     "error_type": "APIError",
                 }
             res_err: dict[str, Any] = {
@@ -378,8 +399,9 @@ class GeminiSoapProvider(SoapProvider):
             return {
                 "success": False,
                 "message": "Connection Error",
-                "detail": f"エラー：接続エラー（{type(e).__name__}）\n{str(e)}",
+                "detail": f"エラー：接続エラー（{type(e).__name__}）\n{PrivacySanitizingFilter.sanitize_text(str(e))}",
                 "error_type": type(e).__name__,
+                "error_code": "SYSTEM_ERROR",
                 **({"status_code": raw_status} if isinstance(raw_status, int) else {}),
             }
 

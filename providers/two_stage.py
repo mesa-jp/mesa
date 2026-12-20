@@ -10,13 +10,28 @@ from __future__ import annotations
 import os
 from typing import Any, Optional
 
+import httpx
+
 from providers.base import (
     LlmProvider,
     PipelineType,
+    ProviderApiError,
     SoapGenerationRequest,
     SoapProvider,
     SttProvider,
 )
+
+
+def _format_provider_label(info: dict[str, Any], default_label: str) -> str:
+    """get_endpoint_info() の内容から利用者向けプロバイダー表示名を組み立てる。"""
+    prov = str(info.get("provider") or "").strip()
+    if prov == "amivoice":
+        return "AmiVoice (nolog)" if info.get("nolog") else "AmiVoice"
+    if prov == "bedrock":
+        return "Amazon Bedrock"
+    if prov:
+        return prov
+    return default_label
 
 
 def adapt_system_instruction_for_transcript(system_instruction: str) -> str:
@@ -55,6 +70,13 @@ def adapt_system_instruction_for_transcript(system_instruction: str) -> str:
     )
     for src, dst in replacements:
         adapted = adapted.replace(src, dst)
+
+    speaker_rule = (
+        "・テキスト内に含まれる [speaker0] や [speaker1] 等の角括弧付き表記は自動話者分離による仮ラベルです。"
+        "医師・患者・家族等の役割は発話内容から判断し、[speaker0] などの仮ラベル文字列自体は SOAP 下書きへ絶対に出力しないでください。"
+    )
+    if speaker_rule not in adapted:
+        adapted = f"{adapted.rstrip()}\n{speaker_rule}\n"
     return adapted
 
 
@@ -135,10 +157,12 @@ class TwoStageSoapProvider(SoapProvider):
 
         if not llm_res.get("success"):
             if isinstance(stt_res, dict) and stt_res.get("success"):
+                stt_label = _format_provider_label(self.stt_provider.get_endpoint_info(), "音声認識(STT)")
+                llm_label = _format_provider_label(self.llm_provider.get_endpoint_info(), "文章生成(LLM)")
                 merged_fail = dict(llm_res)
                 orig_detail = str(merged_fail.get("detail") or "").strip()
                 merged_fail["detail"] = (
-                    "※ AmiVoice (nolog) の接続確認は成功しました（Amazon Bedrock 側でエラー）。\n\n"
+                    f"※ {stt_label} の接続確認は成功しました（{llm_label} 側でエラー）。\n\n"
                     + orig_detail
                 ).strip()
                 merged_fail["stt_verified"] = True
@@ -148,7 +172,8 @@ class TwoStageSoapProvider(SoapProvider):
 
         merged_ok = dict(llm_res)
         if isinstance(stt_res, dict) and stt_res.get("success"):
-            stt_detail = str(stt_res.get("detail") or "AmiVoice (nolog): OK").strip()
+            stt_label = _format_provider_label(self.stt_provider.get_endpoint_info(), "音声認識(STT)")
+            stt_detail = str(stt_res.get("detail") or f"{stt_label}: OK").strip()
             llm_detail = str(merged_ok.get("detail") or "").strip()
             merged_ok["detail"] = f"{stt_detail}\n{llm_detail}".strip()
             merged_ok["stt_verified"] = True
@@ -165,15 +190,48 @@ class TwoStageSoapProvider(SoapProvider):
 
         source_retained = os.path.exists(request.wav_filepath) if request.wav_filepath else False
 
+        stt_info = self.stt_provider.get_endpoint_info()
+        llm_info = self.llm_provider.get_endpoint_info()
+        stt_label = _format_provider_label(stt_info, "音声認識(STT)")
+        llm_label = _format_provider_label(llm_info, "文章生成(LLM)")
+
         # Stage 1: STT（音声文字起こし）
         _notify("stt_waiting", "音声を文字起こし中...")
-        stt_result = self.stt_provider.transcribe(
-            request.audio_bytes,
-            mime_type=request.mime_type,
-            filename=request.filename,
-            dictionary_data=request.dictionary_data,
-            progress_callback=request.progress_callback,
-        )
+        try:
+            stt_result = self.stt_provider.transcribe(
+                request.audio_bytes,
+                mime_type=request.mime_type,
+                filename=request.filename,
+                dictionary_data=request.dictionary_data,
+                progress_callback=request.progress_callback,
+            )
+        except httpx.TimeoutException as exc:
+            raise ProviderApiError(
+                provider=str(stt_info.get("provider") or "stt"),
+                message=f"{stt_label} タイムアウト",
+                detail=(
+                    f"エラー：タイムアウト（第1段階: {stt_label} 文字起こし中）\n"
+                    "音声認識の応答待機時間が上限を超えました。通信環境をご確認のうえ再度お試しください。"
+                    "元音声は安全に保持されています。"
+                ),
+                error_code="TIMEOUT",
+                error_type="TimeoutException",
+                error_category="NETWORK_ERROR",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderApiError(
+                provider=str(stt_info.get("provider") or "stt"),
+                message=f"{stt_label} ネットワーク接続エラー",
+                detail=(
+                    f"エラー：ネットワーク接続失敗（第1段階: {stt_label} 文字起こし中）\n"
+                    "音声認識サーバーへの接続を確立できませんでした。ネットワーク環境をご確認ください。"
+                    "元音声は安全に保持されています。"
+                ),
+                error_code="NETWORK_ERROR",
+                error_type="RequestError",
+                error_category="NETWORK_ERROR",
+            ) from exc
+
         transcript_text = (stt_result.text or "").strip()
         if not transcript_text:
             return {
@@ -184,6 +242,7 @@ class TwoStageSoapProvider(SoapProvider):
                 "detail": "発話が検出されなかったか、音声認識結果が空でした。元音声は安全に保持されています。",
                 "error_code": "EMPTY_TRANSCRIPT",
                 "error_type": "SttEmptyResult",
+                "error_category": "API_ERROR",
                 "source_retained": source_retained,
             }
 
@@ -192,18 +251,45 @@ class TwoStageSoapProvider(SoapProvider):
         adapted_system = adapt_system_instruction_for_transcript(request.system_instruction)
         adapted_user_prompt = adapt_user_prompt_for_transcript(request.user_prompt)
 
-        llm_result = self.llm_provider.generate_soap(
-            transcript_text,
-            system_instruction=adapted_system,
-            user_prompt=adapted_user_prompt,
-            dictionary_data=request.dictionary_data,
-            progress_callback=request.progress_callback,
-        )
+        try:
+            llm_result = self.llm_provider.generate_soap(
+                transcript_text,
+                system_instruction=adapted_system,
+                user_prompt=adapted_user_prompt,
+                dictionary_data=request.dictionary_data,
+                progress_callback=request.progress_callback,
+            )
+        except httpx.TimeoutException as exc:
+            raise ProviderApiError(
+                provider=str(llm_info.get("provider") or "llm"),
+                message=f"{llm_label} タイムアウト",
+                detail=(
+                    f"エラー：タイムアウト（第2段階: {llm_label} SOAP 生成中）\n"
+                    "文字起こし後の SOAP 下書き生成がタイムアウトしました。通信環境をご確認のうえ再度お試しください。"
+                    "元音声は安全に保持されています。"
+                ),
+                error_code="TIMEOUT",
+                error_type="TimeoutException",
+                error_category="NETWORK_ERROR",
+            ) from exc
+        except httpx.RequestError as exc:
+            raise ProviderApiError(
+                provider=str(llm_info.get("provider") or "llm"),
+                message=f"{llm_label} ネットワーク接続エラー",
+                detail=(
+                    f"エラー：ネットワーク接続失敗（第2段階: {llm_label} SOAP 生成中）\n"
+                    "文字起こし後の SOAP 生成サーバーへの接続を確立できませんでした。ネットワーク環境をご確認ください。"
+                    "元音声は安全に保持されています。"
+                ),
+                error_code="NETWORK_ERROR",
+                error_type="RequestError",
+                error_category="NETWORK_ERROR",
+            ) from exc
 
         response_text = (llm_result.text or "").strip()
         finish_reason = llm_result.finish_reason
 
-        # 正常完了以外の停止理由（max_tokens / content_filtered 等）を安全に弾く
+        # 正常完了以外の停止理由（max_tokens / content_filtered / refusal 等）を安全に弾く
         allowed_stop = ("STOP", "end_turn", "stop")
         if finish_reason not in allowed_stop:
             return {
@@ -212,6 +298,9 @@ class TwoStageSoapProvider(SoapProvider):
                 "finish_reason": finish_reason,
                 "message": f"AI モデルの生成が完了しませんでした（finish_reason: {finish_reason}）。",
                 "detail": f"AI生成の中断理由が '{finish_reason}' のため、SOAP下書きの反映を取り消しました。元音声は安全に保持されています。",
+                "error_code": "API_ERROR",
+                "error_type": "ProviderApiError",
+                "error_category": "API_ERROR",
                 "source_retained": source_retained,
             }
 
@@ -222,6 +311,9 @@ class TwoStageSoapProvider(SoapProvider):
                 "finish_reason": finish_reason,
                 "message": "AI モデルから空の応答が返されました。",
                 "detail": "生成されたテキストが空でした。元音声は安全に保持されています。",
+                "error_code": "API_ERROR",
+                "error_type": "ProviderApiError",
+                "error_category": "API_ERROR",
                 "source_retained": source_retained,
             }
 

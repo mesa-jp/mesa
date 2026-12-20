@@ -29,19 +29,43 @@ ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
 
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.windll.kernel32
+    _k32.SetThreadExecutionState.argtypes = [wintypes.DWORD]
+    _k32.SetThreadExecutionState.restype = wintypes.DWORD
+
+
 def _prevent_sleep(enable: bool):
     """Prevent system from going into sleep mode while recording (clamshell mode support)."""
     if sys.platform == "win32":
         try:
-            import ctypes
             if enable:
                 # Prevent sleep, allow display to turn off
-                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                _k32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
             else:
                 # Restore default power management state
-                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                _k32.SetThreadExecutionState(ES_CONTINUOUS)
         except Exception:
             pass
+
+
+def _remove_file_with_retry(filepath: str | None, max_attempts: int = 5) -> bool:
+    """Windows Defender 等の一時ロックに配慮し短いリトライ付きでファイルを削除する。"""
+    if not filepath or not os.path.exists(filepath):
+        return True
+    for attempt in range(max_attempts):
+        try:
+            os.remove(filepath)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt < max_attempts - 1:
+                time.sleep(0.03 + 0.02 * attempt)
+    return False
 
 # プロセス終了時の確実な省電力状態復帰（フェイルセーフ）
 if sys.platform == "win32":
@@ -82,6 +106,7 @@ class AudioRecorder:
         self.input_overflow_detected = False
         self._target_status = RecordingStatus.UNKNOWN
         self._is_cancelled = False
+        self._stopping = False
 
         if not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir, exist_ok=True)
@@ -111,10 +136,10 @@ class AudioRecorder:
             if not self.callback_error:
                 self.callback_error = e
 
-        # VU メーター用音量計算 (int16: -32768 ~ 32767)
+        # VU メーター用音量計算 (int16: -32768 ~ 32767; int32 へ昇格して -32768 オーバーフローを防ぐ)
         if len(indata) > 0:
             try:
-                max_amp = float(np.max(np.abs(indata)))
+                max_amp = float(np.max(np.abs(indata.astype(np.int32))))
                 norm_vol = min(1.0, max_amp / 32768.0)
                 self.current_volume = norm_vol
 
@@ -265,6 +290,7 @@ class AudioRecorder:
         self.input_overflow_detected = False
         self._target_status = RecordingStatus.UNKNOWN
         self._is_cancelled = False
+        self._stopping = False
         self._writer_init_event = threading.Event()
         self.is_recording = True
 
@@ -386,95 +412,103 @@ class AudioRecorder:
         return True
 
     def stop_recording(self, status=RecordingStatus.UNKNOWN):
-        if not self.is_recording:
+        if not self.is_recording or getattr(self, "_stopping", False):
             return None
 
-        self.is_recording = False
-        _prevent_sleep(False)
-
-        # 1. まず入力ストリームを停止・クローズ (コールバックからの追加データ受信を停止)
-        if self._stream:
-            try:
-                self._stream.stop()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
-
-        # 録音終了状態の判定
-        final_status = status
-        if final_status == RecordingStatus.COMPLETED or final_status == 1:
-            if self.callback_error is not None or self.input_overflow_detected or self.write_error is not None:
-                final_status = RecordingStatus.INTERRUPTED
-            else:
-                final_status = RecordingStatus.COMPLETED
-        elif final_status == RecordingStatus.INTERRUPTED or final_status == 2:
-            final_status = RecordingStatus.INTERRUPTED
-        else:
-            final_status = RecordingStatus.UNKNOWN
-
-        self._target_status = final_status
-
-        # 2. キューの残存データをフラッシュしライタースレッドの完了を待機
-        if self._writer_thread:
-            self.q.put(None)
-            self._writer_thread.join(timeout=10.0)
-            self._writer_thread = None
-
-        # 3. 書き込みエラーの伝播
-        if self.write_error:
-            raise RuntimeError(f"録音データの書き込み中にエラーが発生しました: {self.write_error}")
-
-        # 4. ファイルの存在確認
-        if not self.filepath or not os.path.exists(self.filepath) or os.path.getsize(self.filepath) == 0:
-            raise RuntimeError("録音ファイルが空であるか、正しく保存されませんでした。")
-
-        self.end_time = datetime.datetime.now()
-
-        # 正規のファイル名に確定（リネーム）
-        start_str = (
-            self.start_time.strftime("%Y%m%d_%H%M%S")
-            if self.start_time
-            else self.end_time.strftime("%Y%m%d_%H%M%S")
-        )
-        end_str = self.end_time.strftime("%Y%m%d_%H%M%S")
-        unique_id = uuid.uuid4().hex[:8]
-        env_tag = "PROD" if self.env == "PRODUCTION" else "TEST"
-        self.filename = f"{start_str}-{end_str}_{env_tag}_{unique_id}.wav"
-
-        final_filepath = os.path.join(self.output_dir, self.filename)
-        if self.filepath and os.path.exists(self.filepath):
-            try:
-                os.rename(self.filepath, final_filepath)
-                self.filepath = final_filepath
-            except Exception as e:
+        self._stopping = True
+        try:
+            # 1. まず入力ストリームを停止・クローズ (コールバックからの追加データ受信を停止)
+            if self._stream:
                 try:
-                    from app_logger import setup_logger
-                    setup_logger().warning("[RECORDER_RENAME_FAILED] category=FILE_IO")
+                    self._stream.stop()
+                    self._stream.close()
                 except Exception:
                     pass
+                self._stream = None
 
-        duration = (self.end_time - self.start_time).total_seconds() if self.start_time else 0.0
+            # 2. 録音終了状態を確定（ライタースレッドの close() 前に必ず設定）
+            final_status = status
+            if final_status == RecordingStatus.COMPLETED or final_status == 1:
+                if self.callback_error is not None or self.input_overflow_detected or self.write_error is not None:
+                    final_status = RecordingStatus.INTERRUPTED
+                else:
+                    final_status = RecordingStatus.COMPLETED
+            elif final_status == RecordingStatus.INTERRUPTED or final_status == 2:
+                final_status = RecordingStatus.INTERRUPTED
+            else:
+                final_status = RecordingStatus.UNKNOWN
 
-        # 正常確定時はセッション開始証明 (.meta) を削除
-        if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
-            try:
-                os.remove(self.meta_filepath)
-            except Exception:
-                pass
-            self.meta_filepath = None
+            self._target_status = final_status
 
-        return {
-            "filepath": self.filepath,
-            "filename": self.filename,
-            "start_time": self.start_time,
-            "end_time": self.end_time,
-            "duration": duration,
-            "callback_count": self.callback_count,
-            "total_frames": self.total_frames,
-            "last_status": self.last_status,
-            "status": self._target_status,
-        }
+            # 3. 録画フラグ解除・スリープ抑止解除・番兵 None 投入
+            self.is_recording = False
+            _prevent_sleep(False)
+
+            # 4. キューの残存データをフラッシュしライタースレッドの完了を待機
+            if self._writer_thread:
+                self.q.put(None)
+                self._writer_thread.join(timeout=10.0)
+                if self._writer_thread.is_alive():
+                    raise RuntimeError("録音書き出しスレッドの終了待機がタイムアウトしました。")
+                self._writer_thread = None
+
+            # 5. 書き込みエラーの伝播
+            if self.write_error:
+                raise RuntimeError(f"録音データの書き込み中にエラーが発生しました: {self.write_error}")
+
+            # 6. ファイルの存在確認
+            if not self.filepath or not os.path.exists(self.filepath) or os.path.getsize(self.filepath) == 0:
+                raise RuntimeError("録音ファイルが空であるか、正しく保存されませんでした。")
+
+            self.end_time = datetime.datetime.now()
+
+            # 正規のファイル名に確定（リネーム成功時のみ filename を新名に更新）
+            start_str = (
+                self.start_time.strftime("%Y%m%d_%H%M%S")
+                if self.start_time
+                else self.end_time.strftime("%Y%m%d_%H%M%S")
+            )
+            end_str = self.end_time.strftime("%Y%m%d_%H%M%S")
+            unique_id = uuid.uuid4().hex[:8]
+            env_tag = "PROD" if self.env == "PRODUCTION" else "TEST"
+            candidate_filename = f"{start_str}-{end_str}_{env_tag}_{unique_id}.wav"
+
+            final_filepath = os.path.join(self.output_dir, candidate_filename)
+            if self.filepath and os.path.exists(self.filepath):
+                try:
+                    os.rename(self.filepath, final_filepath)
+                    self.filepath = final_filepath
+                    self.filename = candidate_filename
+                except Exception:
+                    self.filename = os.path.basename(self.filepath)
+                    try:
+                        from app_logger import setup_logger
+                        setup_logger().warning("[RECORDER_RENAME_FAILED] category=FILE_IO")
+                    except Exception:
+                        pass
+            else:
+                self.filename = os.path.basename(self.filepath) if self.filepath else None
+
+            duration = (self.end_time - self.start_time).total_seconds() if self.start_time else 0.0
+
+            # 正常確定時はセッション開始証明 (.meta) を削除
+            if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
+                _remove_file_with_retry(self.meta_filepath)
+                self.meta_filepath = None
+
+            return {
+                "filepath": self.filepath,
+                "filename": self.filename,
+                "start_time": self.start_time,
+                "end_time": self.end_time,
+                "duration": duration,
+                "callback_count": self.callback_count,
+                "total_frames": self.total_frames,
+                "last_status": self.last_status,
+                "status": self._target_status,
+            }
+        finally:
+            self._stopping = False
 
     def cancel_recording(self):
         """
@@ -506,11 +540,9 @@ class AudioRecorder:
                 pass
             self._writer_thread = None
 
-        # 3. 未確定の一時ファイルをディスクから安全に完全削除
+        # 3. 未確定の一時ファイルをディスクから安全に完全削除（短時間リトライ付き）
         if self.filepath and os.path.exists(self.filepath):
-            try:
-                os.remove(self.filepath)
-            except Exception as e:
+            if not _remove_file_with_retry(self.filepath):
                 try:
                     from app_logger import setup_logger
                     setup_logger().warning("[RECORDER_CANCEL_FAILED] category=FILE_IO")
@@ -519,10 +551,7 @@ class AudioRecorder:
             self.filepath = None
 
         if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
-            try:
-                os.remove(self.meta_filepath)
-            except Exception:
-                pass
+            _remove_file_with_retry(self.meta_filepath)
             self.meta_filepath = None
 
         self.filename = None
@@ -533,4 +562,5 @@ class AudioRecorder:
         self.input_overflow_detected = False
         self._target_status = RecordingStatus.UNKNOWN
         self._is_cancelled = False
+        self._stopping = False
 

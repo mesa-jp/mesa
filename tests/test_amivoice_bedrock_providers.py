@@ -25,6 +25,7 @@ from providers import (
     TwoStageSoapProvider,
     convert_dictionary_to_profile_words,
 )
+from providers.amivoice_stt import build_amivoice_multipart_body, format_amivoice_transcript
 
 
 def _mock_httpx_response(status_code: int, payload=None, text_body: str = "") -> httpx.Response:
@@ -352,9 +353,60 @@ class TestBedrockLlmProvider(unittest.TestCase):
         self.assertEqual(normalize_bedrock_stop_reason("end_turn"), "STOP")
         self.assertEqual(normalize_bedrock_stop_reason("stop_sequence"), "STOP")
         self.assertEqual(normalize_bedrock_stop_reason("max_tokens"), "MAX_TOKENS")
+        self.assertEqual(normalize_bedrock_stop_reason("model_context_window_exceeded"), "MAX_TOKENS")
         self.assertEqual(normalize_bedrock_stop_reason("content_filtered"), "SAFETY")
         self.assertEqual(normalize_bedrock_stop_reason("guardrail_intervened"), "SAFETY")
+        self.assertEqual(normalize_bedrock_stop_reason("refusal"), "SAFETY")
         self.assertIsNone(normalize_bedrock_stop_reason(None))
+
+    def test_test_connection_omits_temperature_and_classifies_http_400(self):
+        mock_http = MagicMock()
+        mock_http.post.return_value = _mock_httpx_response(
+            200,
+            {"output": {"message": {"content": [{"text": "ok"}]}}},
+        )
+        llm = BedrockLlmProvider(
+            api_key="ABSK_dummy_bedrock_token_xyz123==",
+            http_client=mock_http,
+        )
+        ok_res = llm.test_connection()
+        self.assertTrue(ok_res["success"])
+        sent_payload = mock_http.post.call_args.kwargs["json"]
+        self.assertNotIn("temperature", sent_payload["inferenceConfig"])
+
+        # HTTP 400: input too long -> CONTEXT_LENGTH_EXCEEDED (raw body never echoed)
+        secret_like = "raw_internal_error_body_should_not_leak"
+        mock_http.post.return_value = _mock_httpx_response(
+            400,
+            text_body=f'{{"message":"Input is too long for requested model. {secret_like}"}}',
+        )
+        res_len = llm.test_connection()
+        self.assertFalse(res_len["success"])
+        self.assertEqual(res_len["error_code"], "CONTEXT_LENGTH_EXCEEDED")
+        self.assertNotIn(secret_like, res_len["detail"])
+
+        # HTTP 400: generic validation error -> HTTP_400
+        mock_http.post.return_value = _mock_httpx_response(
+            400,
+            text_body='{"message":"ValidationException: invalid parameter"}',
+        )
+        res_bad = llm.test_connection()
+        self.assertFalse(res_bad["success"])
+        self.assertEqual(res_bad["error_code"], "HTTP_400")
+
+    def test_bedrock_client_disables_redirects(self):
+        llm = BedrockLlmProvider(api_key="ABSK_dummy_bedrock_token_xyz123==")
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.__exit__.return_value = False
+        fake_client.post.return_value = _mock_httpx_response(
+            200,
+            {"output": {"message": {"content": [{"text": "ok"}]}}},
+        )
+        with patch("providers.bedrock_llm.httpx.Client", return_value=fake_client) as mock_cls:
+            res = llm.test_connection()
+        self.assertTrue(res["success"])
+        self.assertFalse(mock_cls.call_args.kwargs.get("follow_redirects", True))
 
     def test_classifies_404_anthropic_use_case_and_403_account_restriction(self):
         mock_http = MagicMock()
@@ -521,6 +573,104 @@ class TestAIClientAndCatalogIntegration(unittest.TestCase):
             self.assertEqual(res["status_code"], 404)
             self.assertTrue(res["source_retained"])
             self.assertTrue(os.path.exists(wav_path))
+
+
+class TestZdrHardeningEdgeCases(unittest.TestCase):
+    def tearDown(self):
+        PrivacySanitizingFilter.clear_registered_secrets()
+
+    def test_amivoice_rejects_path_traversal_and_extra_query(self):
+        bad_urls = [
+            "https://acp-api.amivoice.com/v1/nolog/../recognize",
+            "https://acp-api.amivoice.com/v1/nolog/recognize?u=secret",
+            "https://acp-api.amivoice.com/v1/nolog/recognize#frag",
+            "http://acp-api.amivoice.com/v1/nolog/recognize",
+            "https://acp-api.amivoice.com/v1/recognize",
+        ]
+        for bad_url in bad_urls:
+            with self.subTest(url=bad_url):
+                with self.assertRaises(ValueError):
+                    AmiVoiceSttProvider(api_key="a" * 32, endpoint_url=bad_url)
+
+    def test_amivoice_missing_speaker_label_inherits_previous_turn(self):
+        data = {
+            "text": "こんにちは。はい、熱があります。",
+            "results": [
+                {
+                    "tokens": [
+                        {"written": "こんにちは", "label": "speaker0"},
+                        {"written": "。", "label": ""},
+                        {"written": "はい", "label": "speaker1"},
+                        {"written": "、熱があります", "label": ""},
+                    ]
+                }
+            ],
+        }
+        res = format_amivoice_transcript(data, diarization_enabled=True)
+        self.assertEqual(res.text, "[speaker0] こんにちは。\n[speaker1] はい、熱があります")
+        self.assertNotIn("speaker?", res.text)
+
+    def test_amivoice_empty_transcript_with_empty_code_raises_empty_transcript(self):
+        mock_http = MagicMock()
+        mock_http.post.return_value = _mock_httpx_response(200, {"code": "", "text": "   ", "results": []})
+        stt = AmiVoiceSttProvider(api_key="a" * 32, http_client=mock_http)
+        with self.assertRaises(ProviderApiError) as ctx:
+            stt.transcribe(b"OggS-dummy")
+        self.assertEqual(ctx.exception.error_code, "EMPTY_TRANSCRIPT")
+
+    def test_amivoice_transcribe_wraps_timeout_and_request_error_and_disables_redirects(self):
+        import httpx
+
+        mock_timeout = MagicMock()
+        mock_timeout.post.side_effect = httpx.TimeoutException("timed out")
+        stt_to = AmiVoiceSttProvider(api_key="a" * 32, http_client=mock_timeout)
+        with self.assertRaises(ProviderApiError) as ctx_to:
+            stt_to.transcribe(b"OggS-dummy")
+        self.assertEqual(ctx_to.exception.error_code, "TIMEOUT")
+        self.assertIn("AmiVoice", ctx_to.exception.message)
+
+        mock_net = MagicMock()
+        mock_net.post.side_effect = httpx.ConnectError("connection failed")
+        stt_net = AmiVoiceSttProvider(api_key="a" * 32, http_client=mock_net)
+        with self.assertRaises(ProviderApiError) as ctx_net:
+            stt_net.transcribe(b"OggS-dummy")
+        self.assertEqual(ctx_net.exception.error_code, "NETWORK_ERROR")
+        self.assertIn("AmiVoice", ctx_net.exception.message)
+
+        stt_real = AmiVoiceSttProvider(api_key="a" * 32)
+        fake_client = MagicMock()
+        fake_client.__enter__.return_value = fake_client
+        fake_client.__exit__.return_value = False
+        fake_client.post.return_value = _mock_httpx_response(200, {"code": "o", "message": "low confidence"})
+        with patch("providers.amivoice_stt.httpx.Client", return_value=fake_client) as mock_cls:
+            ping = stt_real.test_connection()
+        self.assertTrue(ping["success"])
+        self.assertFalse(mock_cls.call_args.kwargs.get("follow_redirects", True))
+
+    def test_amivoice_multipart_sanitizes_mime_and_logs_truncated_dictionary_counts_only(self):
+        body, _ = build_amivoice_multipart_body(
+            "grammarFileNames=-a-medical",
+            b"abc",
+            filename="evil\r\n.ogg",
+            mime_type="audio/ogg\r\nX-Injected: yes",
+        )
+        self.assertNotIn(b"X-Injected:", body)
+        self.assertIn(b"Content-Type: audio/ogg", body)
+
+        dict_data = {
+            "enabled": True,
+            "terms": [
+                {"canonical": "SECRETTERM_ONE", "readings": ["ひみついち"]},
+                {"canonical": "SECRETTERM_TWO", "readings": ["ひみつに"]},
+                {"canonical": "SECRETTERM_THREE", "readings": ["ひみつさん"]},
+            ],
+        }
+        with self.assertLogs("providers.amivoice_stt", level="WARNING") as cm:
+            _, count = convert_dictionary_to_profile_words(dict_data, max_encoded_bytes=120)
+        self.assertLess(count, 3)
+        joined = "\n".join(cm.output)
+        self.assertIn("切り捨て", joined)
+        self.assertNotIn("SECRETTERM_", joined)
 
 
 if __name__ == "__main__":

@@ -36,8 +36,10 @@ _BEDROCK_STOP_REASON_MAP = {
     "end_turn": "STOP",
     "stop_sequence": "STOP",
     "max_tokens": "MAX_TOKENS",
+    "model_context_window_exceeded": "MAX_TOKENS",
     "content_filtered": "SAFETY",
     "guardrail_intervened": "SAFETY",
+    "refusal": "SAFETY",
 }
 
 
@@ -61,6 +63,46 @@ def classify_bedrock_http_error(
     """Amazon Bedrock Runtime の HTTP エラーを分かりやすい日本語案内へ統一分類する。"""
     lower = (body_text or "").lower()
     model_label = f"（{model_id}）" if model_id and len(model_id) <= 80 else ""
+
+    if status_code == 400:
+        if any(
+            kw in lower
+            for kw in (
+                "input is too long",
+                "too many tokens",
+                "context length",
+                "context window",
+                "max tokens",
+                "maximum context",
+                "prompt is too long",
+            )
+        ):
+            return ProviderApiError(
+                provider="bedrock",
+                message="Bedrock 入力長上限超過",
+                detail=(
+                    "エラー：400（入力テキストが上限超過）\n"
+                    "文字起こしテキストおよびプロンプトの長さが、選択したモデルの入力上限を超えました。\n"
+                    "録音時間を短く分割するか、補助辞書・プロンプトの記述量を見直してください。"
+                ),
+                error_code="CONTEXT_LENGTH_EXCEEDED",
+                error_type="BedrockContextLengthError",
+                error_category="CONFIG_ERROR",
+                status_code=status_code,
+            )
+        return ProviderApiError(
+            provider="bedrock",
+            message="Bedrock リクエスト設定エラー",
+            detail=(
+                f"エラー：400（リクエストパラメータ不正）\n"
+                f"指定されたモデル{model_label}またはリクエスト設定が Amazon Bedrock に受け付けられませんでした。\n"
+                "「AI接続設定」でモデル ID・リージョン（東京 / jp.*）をご確認ください。"
+            ),
+            error_code="HTTP_400",
+            error_type="BedrockBadRequestError",
+            error_category="CONFIG_ERROR",
+            status_code=status_code,
+        )
 
     if status_code == 401:
         return ProviderApiError(
@@ -281,7 +323,8 @@ class BedrockLlmProvider(LlmProvider):
                 timeout=self.timeout_sec,
             )
         else:
-            with httpx.Client(timeout=self.timeout_sec) as client:
+            # リダイレクト先への Bearer トークン送出防止のため follow_redirects=False を明示
+            with httpx.Client(timeout=self.timeout_sec, follow_redirects=False) as client:
                 resp = client.post(
                     self.converse_url,
                     json=payload,
@@ -335,6 +378,7 @@ class BedrockLlmProvider(LlmProvider):
         return "\n".join(chunks).strip()
 
     def test_connection(self) -> dict[str, Any]:
+        # temperature 非対応モデル（推論モデル等）で疎通テストだけ 400 になるのを防ぐため省略する
         payload = {
             "messages": [
                 {
@@ -344,7 +388,6 @@ class BedrockLlmProvider(LlmProvider):
             ],
             "inferenceConfig": {
                 "maxTokens": 32,
-                "temperature": 0.0,
             },
         }
         try:
@@ -419,6 +462,9 @@ class BedrockLlmProvider(LlmProvider):
         dictionary_data: Optional[dict[str, Any]] = None,
         progress_callback: Optional[ProgressCallback] = None,
     ) -> LlmResult:
+        # LlmProvider 共通インターフェース互換のため dictionary_data / progress_callback を受け取る。
+        # - 補助辞書プロンプトは上流（main.py）で user_prompt 末尾へ結合済みのためここでは再添付しない。
+        # - 進捗通知（llm_waiting / completed）は TwoStageSoapProvider 側で一元制御する。
         if not (transcript_text or "").strip():
             raise ValueError("SOAP 生成対象の文字起こしテキストが空です。")
 

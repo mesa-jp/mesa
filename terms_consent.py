@@ -31,7 +31,7 @@ def load_full_terms_text(terms_path: Optional[str] = None) -> tuple[str, Optiona
 
     if cand and os.path.isfile(cand):
         try:
-            with open(cand, "r", encoding="utf-8") as f:
+            with open(cand, "r", encoding="utf-8-sig") as f:
                 return f.read(), cand
         except Exception as e:
             return (
@@ -47,25 +47,42 @@ def load_full_terms_text(terms_path: Optional[str] = None) -> tuple[str, Optiona
     )
 
 
-def _center_toplevel(win: ctk.CTkToplevel, width: int, height: int, parent=None) -> None:
-    """画面または親ウィンドウ中央にダイアログを配置する。"""
+def _clamp_dialog_size(win: ctk.CTkToplevel, width: int, height: int) -> tuple[int, int]:
+    """小型画面・高 DPI 環境で下部ボタンがタスクバー裏へ隠れないようサイズをクランプする。"""
+    try:
+        sw = int(win.winfo_screenwidth() or width)
+        sh = int(win.winfo_screenheight() or height)
+    except Exception:
+        return width, height
+    eff_w = min(width, max(480, sw - 40)) if sw > 0 else width
+    eff_h = min(height, max(360, sh - 72)) if sh > 0 else height
+    return eff_w, eff_h
+
+
+def _center_toplevel(win: ctk.CTkToplevel, width: int, height: int, parent=None) -> tuple[int, int]:
+    """画面または親ウィンドウ中央にダイアログを配置する（画面サイズ上限クランプ付き）。"""
     try:
         win.update_idletasks()
+        eff_w, eff_h = _clamp_dialog_size(win, width, height)
         if parent is not None and parent.winfo_exists() and parent.winfo_viewable():
             px = parent.winfo_rootx()
             py = parent.winfo_rooty()
             pw = parent.winfo_width()
             ph = parent.winfo_height()
-            x = px + max(0, (pw - width) // 2)
-            y = py + max(0, (ph - height) // 2)
+            sw = int(win.winfo_screenwidth() or eff_w)
+            sh = int(win.winfo_screenheight() or eff_h)
+            x = max(0, min(px + max(0, (pw - eff_w) // 2), max(0, sw - eff_w)))
+            y = max(0, min(py + max(0, (ph - eff_h) // 2), max(0, sh - eff_h - 40)))
         else:
             sw = win.winfo_screenwidth()
             sh = win.winfo_screenheight()
-            x = max(0, (sw - width) // 2)
-            y = max(0, (sh - height) // 2)
-        win.geometry(f"{width}x{height}+{x}+{y}")
+            x = max(0, (sw - eff_w) // 2)
+            y = max(0, (sh - eff_h) // 2)
+        win.geometry(f"{eff_w}x{eff_h}+{x}+{y}")
+        return eff_w, eff_h
     except Exception:
         win.geometry(f"{width}x{height}")
+        return width, height
 
 
 _INLINE_MD_RE = re.compile(r'(\[[^\]]+\]\([^)]+\)|\*\*.+?\*\*|`[^`]+`|<br\s*/?>)')
@@ -432,7 +449,15 @@ class TermsViewerDialog(ctk.CTkToplevel):
         ).pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        _center_toplevel(self, 800, 660, parent=parent)
+        eff_w, eff_h = _center_toplevel(self, 800, 660, parent=parent)
+        self.minsize(min(640, eff_w), min(480, eff_h))
+
+        self._parent_had_grab = False
+        try:
+            prev_grab = self.grab_current()
+            self._parent_had_grab = (prev_grab is not None and prev_grab is parent)
+        except Exception:
+            self._parent_had_grab = False
 
         try:
             self.lift()
@@ -452,7 +477,8 @@ class TermsViewerDialog(ctk.CTkToplevel):
                 if self.parent.winfo_exists():
                     self.parent.lift()
                     self.parent.focus_force()
-                    self.parent.grab_set()
+                    if self._parent_had_grab:
+                        self.parent.grab_set()
             except Exception:
                 pass
 
@@ -539,9 +565,22 @@ class TermsConsentDialog(ctk.CTkToplevel):
             justify="left",
         ).pack(fill="x", padx=20, pady=(0, 10))
 
-        # 2. 状況バナー（該当する場合のみ生成・配置し、通常初回起動時の不要な空白を防ぐ）
+        # 2. 利用規約全文の読み込み（Fail-Closed 判定のためバナー生成前に実施）
+        body_text, resolved_path = load_full_terms_text(terms_path=self.terms_path)
+        self.terms_source_path = resolved_path
+        self._terms_unavailable = (not view_only) and (resolved_path is None)
+
+        # 3. 状況バナー（該当する場合のみ生成・配置し、通常初回起動時の不要な空白を防ぐ）
         banner_spec = None
-        if view_only:
+        if self._terms_unavailable:
+            banner_spec = (
+                "⚠️ 利用規約ファイル（docs/USER_TERMS_AND_DISCLAIMER.md）を確認できないため、同意操作を無効化しています。"
+                "配布フォルダの内容をご確認のうえ、必要に応じてアプリを再展開してください。",
+                "#fef2f2",
+                "#ef4444",
+                "#991b1b",
+            )
+        elif view_only:
             if self.existing_consent and self.existing_consent.get("accepted"):
                 ver = self.existing_consent.get("version", CURRENT_TERMS_VERSION)
                 at = self.existing_consent.get("accepted_at", "不明")
@@ -576,10 +615,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
             self.banner_frame.grid(row=1, column=0, sticky="ew", padx=20, pady=(10, 0))
             self._build_banner(self.banner_frame, *banner_spec)
 
-        # 3. 利用規約全文（冒頭重要ポイント＋第1条〜第11条を1画面で直接表示）
-        body_text, resolved_path = load_full_terms_text(terms_path=self.terms_path)
-        self.terms_source_path = resolved_path
-
+        # 4. 利用規約全文（冒頭重要ポイント＋第1条〜第11条を1画面で直接表示）
         self.summary_box = ctk.CTkTextbox(
             self,
             wrap="char",
@@ -632,9 +668,10 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 variable=self.chk_var,
                 command=self._on_toggle_agree,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
-                text_color="#111827",
+                text_color="#6b7280" if self._terms_unavailable else "#111827",
                 fg_color="#1b5e20",
                 hover_color="#144817",
+                state="disabled" if self._terms_unavailable else "normal",
             )
             self.chk_agree.grid(row=0, column=0, sticky="w", pady=(2, 12))
 
@@ -671,7 +708,8 @@ class TermsConsentDialog(ctk.CTkToplevel):
             self.btn_accept.pack(side="right")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close_only if view_only else self._on_decline)
-        _center_toplevel(self, 800, 680, parent=parent)
+        eff_w, eff_h = _center_toplevel(self, 800, 680, parent=parent)
+        self.minsize(min(680, eff_w), min(580, eff_h))
 
         try:
             self.lift()
@@ -694,6 +732,12 @@ class TermsConsentDialog(ctk.CTkToplevel):
         ).pack(fill="x", padx=12, pady=8)
 
     def _on_toggle_agree(self) -> None:
+        if getattr(self, "_terms_unavailable", False):
+            if hasattr(self, "chk_var"):
+                self.chk_var.set(False)
+            if hasattr(self, "btn_accept"):
+                self.btn_accept.configure(state="disabled")
+            return
         if hasattr(self, "btn_accept"):
             if bool(self.chk_var.get()):
                 self.btn_accept.configure(state="normal")
@@ -701,6 +745,8 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 self.btn_accept.configure(state="disabled")
 
     def _on_accept(self) -> None:
+        if getattr(self, "_terms_unavailable", False):
+            return
         if not bool(self.chk_var.get()):
             return
         self.accepted = True

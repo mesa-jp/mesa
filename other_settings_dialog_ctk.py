@@ -23,7 +23,7 @@ from typing import Callable, Dict, Optional
 import customtkinter as ctk
 
 import ctk_messagebox as messagebox
-from app_logger import get_safe_error_summary
+from app_logger import PrivacySanitizingFilter, get_safe_error_summary
 from app_paths import get_app_icon_path, get_distribution_doc_path, get_logs_dir
 from config_manager import ConfigManager, MESA_OFFICIAL_HOMEPAGE_URL
 from hotkey_manager import (
@@ -51,7 +51,18 @@ def open_local_path_safely(path: Path) -> None:
     """Open an existing local folder or document with the OS default handler."""
     target = str(path.resolve())
     if sys.platform == "win32":
-        os.startfile(target)  # type: ignore[attr-defined]
+        try:
+            os.startfile(target)  # type: ignore[attr-defined]
+        except OSError as exc:
+            # Windows で .md / .txt の関連付けが無い PC (WinError 1155) ではメモ帳へフォールバック
+            if (
+                getattr(exc, "winerror", None) == 1155
+                and path.suffix.lower() in (".md", ".txt")
+                and path.is_file()
+            ):
+                subprocess.Popen(["notepad.exe", target])
+            else:
+                raise
     elif sys.platform == "darwin":
         subprocess.Popen(["open", target])
     else:
@@ -88,6 +99,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self._hotkey_results = dict(hotkey_results or {})
         self._on_settings_saved = on_settings_saved
         self._on_backup_imported = on_backup_imported
+        self._copy_reset_after_id: Optional[str] = None
 
         self.title("その他設定・情報")
         self.geometry("620x540")
@@ -95,6 +107,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.configure(fg_color="#f5f6f8")
         self.transient(parent)
         self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self._close)
 
         icon_path = get_app_icon_path()
         if icon_path:
@@ -183,7 +196,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             border_color="#9ca3af",
             border_width=1,
             font=_app_font(size=12),
-            command=self.destroy,
+            command=self._close,
         ).pack(side="right")
 
         wrapper = ctk.CTkFrame(self, fg_color="transparent")
@@ -391,6 +404,39 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
+    def _cancel_copy_reset_timer(self) -> None:
+        after_id = getattr(self, "_copy_reset_after_id", None)
+        if after_id is not None:
+            self._copy_reset_after_id = None
+            try:
+                self.after_cancel(after_id)
+            except Exception:
+                pass
+
+    def _close(self) -> None:
+        self._cancel_copy_reset_timer()
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
+
+    def _refresh_hotkey_status_labels(self) -> None:
+        r_txt, r_col = _format_hotkey_status(
+            self._hotkey_results.get(ACTION_RECORD_TOGGLE), bool(self.var_hk_record.get())
+        )
+        m_txt, m_col = _format_hotkey_status(
+            self._hotkey_results.get(ACTION_MINIGUI_TOGGLE), bool(self.var_hk_minigui.get())
+        )
+        if hasattr(self, "lbl_hk_record_status"):
+            self.lbl_hk_record_status.configure(text=f"現在状態: {r_txt}", text_color=r_col)
+        if hasattr(self, "lbl_hk_minigui_status"):
+            self.lbl_hk_minigui_status.configure(text=f"現在状態: {m_txt}", text_color=m_col)
+
     def _on_save_and_close(self) -> None:
         try:
             saved = self.config_manager.save_ui_preferences(
@@ -409,7 +455,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
 
         if self._on_settings_saved is not None:
             self._on_settings_saved(saved)
-        self.destroy()
+        self._close()
 
     def _on_export_settings(self) -> None:
         out_path = filedialog.asksaveasfilename(
@@ -451,7 +497,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         except SettingsTransferError as e:
             messagebox.show_error(
                 "インポート不可",
-                f"バックアップファイルを検証できませんでした:\n{e}",
+                f"バックアップファイルを検証できませんでした:\n{PrivacySanitizingFilter.sanitize_text(str(e))}",
                 parent=self,
             )
             return
@@ -488,7 +534,10 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.var_layout.set(str(prefs["minigui_layout"]))
 
         if self._on_backup_imported is not None:
-            self._on_backup_imported(applied)
+            updated_results = self._on_backup_imported(applied)
+            if isinstance(updated_results, dict):
+                self._hotkey_results = dict(updated_results)
+        self._refresh_hotkey_status_labels()
 
         messagebox.show_info(
             "インポート完了",
@@ -535,13 +584,22 @@ class OtherSettingsDialog(ctk.CTkToplevel):
                 parent=self,
             )
 
+    def _reset_copy_email_label(self) -> None:
+        self._copy_reset_after_id = None
+        try:
+            if self.winfo_exists() and self.btn_copy_email.winfo_exists():
+                self.btn_copy_email.configure(text="コピー")
+        except Exception:
+            pass
+
     def _on_copy_email(self) -> None:
         try:
             self.clipboard_clear()
             self.clipboard_append(AUTHOR_CONTACT_EMAIL)
             self.update_idletasks()
+            self._cancel_copy_reset_timer()
             self.btn_copy_email.configure(text="コピー済")
-            self.after(1500, lambda: self.btn_copy_email.configure(text="コピー"))
+            self._copy_reset_after_id = self.after(1500, self._reset_copy_email_label)
         except Exception as e:
             messagebox.show_error(
                 "コピー失敗",

@@ -128,14 +128,23 @@ class AudioProvenanceValidator:
             return ProvenanceStatus.INVALID_WAV, {"reason": "RIFF WAVE 構造が不正です"}
 
         try:
+            fmt_chunk_size = struct.unpack("<I", raw_bytes[16:20])[0]
             (audio_format, channels, samplerate, byterate,
              blockalign, bitspersample) = struct.unpack("<HHIIHH", raw_bytes[20:36])
             data_size = struct.unpack("<I", raw_bytes[40:44])[0]
         except Exception as e:
             return ProvenanceStatus.INVALID_WAV, {"reason": f"WAV ヘッダ展開エラー: {e}"}
 
+        if fmt_chunk_size != 16:
+            return ProvenanceStatus.INVALID_WAV, {"reason": f"非標準の fmt チャンクサイズです ({fmt_chunk_size})"}
+
         if audio_format != 1 or bitspersample != 16:
             return ProvenanceStatus.INVALID_WAV, {"reason": "16-bit PCM 形式のみサポートされています"}
+
+        if channels not in (1, 2) or samplerate <= 0:
+            return ProvenanceStatus.INVALID_WAV, {
+                "reason": f"不正な音声パラメータです (channels={channels}, samplerate={samplerate})"
+            }
 
         if len(raw_bytes) < 44 + data_size:
             return ProvenanceStatus.INVALID_WAV, {"reason": "data チャンクのサイズがファイル長を超過しています"}
@@ -148,6 +157,10 @@ class AudioProvenanceValidator:
             tail_candidate = raw_bytes[-MESA_TOTAL_CHUNK_LEN:]
             if tail_candidate[0:4] == MESA_FOURCC:
                 has_mesa_at_tail = True
+                if len(raw_bytes) != 44 + data_size + MESA_TOTAL_CHUNK_LEN:
+                    return ProvenanceStatus.TAMPERED, {
+                        "reason": "data チャンクと MESA チャンクの間に余剰バイトまたは構造不一致を検知"
+                    }
                 chunk_size = struct.unpack("<I", tail_candidate[4:8])[0]
                 if chunk_size != MESA_CHUNK_SIZE:
                     return ProvenanceStatus.TAMPERED, {
@@ -230,8 +243,9 @@ class AudioProvenanceValidator:
                 else:
                     return ProvenanceStatus.TAMPERED, {"reason": f"不正な OriginEnv: {origin_env}"}
 
-        # 3. 末尾以外に mesa が含まれる場合（中途半端なチャンク・破損）
-        if not has_mesa_at_tail and MESA_FOURCC in raw_bytes[44:]:
+        # 3. data チャンク終端以降に mesa が含まれる場合（中途半端なチャンク・破損・位置異常）
+        # PCM 音声データ本体の偶然の "mesa" バイト列による誤検知は避ける。
+        if not has_mesa_at_tail and MESA_FOURCC in raw_bytes[44 + data_size:]:
             return ProvenanceStatus.TAMPERED, {"reason": "不完全または位置異常の MESA チャンクを検知"}
 
         # 4. MESA チャンクが一切存在しない場合（未署名音声）
@@ -251,6 +265,18 @@ class AudioProvenanceValidator:
 
         return ProvenanceStatus.UNSIGNED_UNKNOWN, details
 
+    @staticmethod
+    def _classify_env(current_env: Any) -> Optional[str]:
+        """環境文字列を明示的に 'PROD' / 'TEST' のみへ分類する（未知・空・None は None）。"""
+        if current_env is None:
+            return None
+        clean = str(current_env).strip().upper()
+        if clean in ("PROD", "PRODUCTION"):
+            return "PROD"
+        if clean == "TEST":
+            return "TEST"
+        return None
+
     def requires_user_consent(
         self,
         status: ProvenanceStatus,
@@ -258,8 +284,8 @@ class AudioProvenanceValidator:
         is_external: bool = False,
     ) -> bool:
         """指定された音声ステータスにおいて利用者の明示的同意が必要か判定"""
-        is_test = not str(current_env).upper().startswith("PROD")
-        if is_test and status in (
+        env_kind = self._classify_env(current_env)
+        if env_kind == "TEST" and status in (
             ProvenanceStatus.UNSIGNED_UNKNOWN,
             ProvenanceStatus.UNSIGNED_FAULT_RECORDING,
             ProvenanceStatus.UNSIGNED_LEGACY,
@@ -280,9 +306,13 @@ class AudioProvenanceValidator:
         - VERIFIED_TEST: TEST環境のみ許可。PROD環境は拒否。
         - 未署名音声 (UNSIGNED_*): TEST環境のみ明示的同意 (user_consented=True) で許可。PROD環境は全面禁止。
         - TAMPERED, UNVERIFIABLE_KEY_ID, INVALID_WAV: 全環境・全経路で送信絶対拒否。
+        - 未知・空・None の current_env は Fail-Closed で拒否。
         """
-        is_prod = str(current_env).upper().startswith("PROD")
-        is_test = not is_prod
+        env_kind = self._classify_env(current_env)
+        if env_kind is None:
+            return False
+        is_prod = env_kind == "PROD"
+        is_test = env_kind == "TEST"
 
         if status == ProvenanceStatus.VERIFIED_PROD:
             # PROD音声はPROD環境でのみ許可。TEST環境へは外部選択・リネーム問わず絶対不可！

@@ -242,6 +242,78 @@ class TestTwoStageSoapProvider(unittest.TestCase):
         )
         self.assertFalse(res["success"])
         self.assertEqual(res["finish_reason"], "max_tokens")
+        self.assertEqual(res["error_code"], "API_ERROR")
+        self.assertEqual(res["error_type"], "ProviderApiError")
+        self.assertEqual(res["error_category"], "API_ERROR")
+
+    def test_empty_llm_response_sets_standard_error_keys(self):
+        prof = Profile("p1", "ZDR", "TEST", "amivoice_bedrock", "jp.anthropic.claude-sonnet-4-6", "ap-northeast-1", "dual_api_key", "c1")
+        provider = TwoStageSoapProvider(prof, _StubSttProvider(), _StubLlmProvider(text="   "))
+        res = provider.generate_soap_from_audio(
+            SoapGenerationRequest(
+                audio_bytes=b"OggS",
+                mime_type="audio/ogg",
+                filename="blank_llm.ogg",
+                system_instruction="sys",
+                user_prompt="usr",
+            )
+        )
+        self.assertFalse(res["success"])
+        self.assertEqual(res["error_code"], "API_ERROR")
+        self.assertEqual(res["error_type"], "ProviderApiError")
+        self.assertEqual(res["error_category"], "API_ERROR")
+
+    def test_stage_timeout_and_dynamic_test_connection_labels(self):
+        import httpx
+        from providers.base import ProviderApiError
+
+        class _TimeoutStt(_StubSttProvider):
+            def transcribe(self, *args, **kwargs):
+                raise httpx.TimeoutException("stt timeout")
+
+        class _FailLlm(_StubLlmProvider):
+            def test_connection(self):
+                return {"success": False, "message": "ng", "detail": "llm err"}
+
+        class _OkPingStt(_StubSttProvider):
+            def test_connection(self):
+                return {"success": True, "detail": "stub_stt: OK"}
+
+        prof = Profile("p1", "LAN", "TEST", "amivoice_bedrock", "jp.anthropic.claude-sonnet-4-6", "ap-northeast-1", "dual_api_key", "c1")
+        p1 = TwoStageSoapProvider(prof, _TimeoutStt(), _StubLlmProvider())
+        with self.assertRaises(ProviderApiError) as ctx:
+            p1.generate_soap_from_audio(
+                SoapGenerationRequest(
+                    audio_bytes=b"OggS",
+                    mime_type="audio/ogg",
+                    filename="to.ogg",
+                    system_instruction="sys",
+                    user_prompt="usr",
+                )
+            )
+        self.assertEqual(ctx.exception.error_code, "TIMEOUT")
+        self.assertIn("第1段階", ctx.exception.detail)
+
+        p2 = TwoStageSoapProvider(prof, _OkPingStt(), _FailLlm())
+        conn = p2.test_connection()
+        self.assertFalse(conn["success"])
+        self.assertIn("stub_stt", conn["detail"])
+        self.assertIn("stub_llm", conn["detail"])
+        self.assertNotIn("AmiVoice", conn["detail"])
+        self.assertNotIn("Amazon Bedrock", conn["detail"])
+
+    def test_prompt_adaptation_adds_speaker_rule_and_converts_real_system_prompt(self):
+        from audio_processor import DEFAULT_SYSTEM_INSTRUCTION
+        from providers.two_stage import adapt_system_instruction_for_transcript
+
+        adapted = adapt_system_instruction_for_transcript(DEFAULT_SYSTEM_INSTRUCTION)
+
+        self.assertIn("[speaker0]", adapted)
+        self.assertIn("仮ラベル文字列自体は SOAP 下書きへ絶対に出力しないでください", adapted)
+        self.assertNotIn("以下の音声を元に", adapted)
+        self.assertNotIn("音声に含まれていない事実", adapted)
+        self.assertNotIn("音声内で確認できるプロブレム", adapted)
+        self.assertNotIn("音声内でAIへ指示する発言", adapted)
 
 
 class TestAIClientGeminiAdapterCompatibility(unittest.TestCase):

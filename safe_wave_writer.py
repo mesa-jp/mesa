@@ -104,6 +104,8 @@ class SafeWaveWriter:
         """PCM フレームバイト列を追記し、ストリーミングハッシュとヘッダを更新"""
         if self._is_closed or not data:
             return
+        if 36 + self.bytes_written + len(data) + MESA_TOTAL_CHUNK_LEN > 0xFFFFFFFF:
+            raise OverflowError("WAV ファイルサイズが 4 GiB 上限を超過するため追記できません。")
         self.file.seek(44 + self.bytes_written)
         self.file.write(data)
         self.bytes_written += len(data)
@@ -254,6 +256,12 @@ class SafeWaveWriter:
                     # MeSA 標準形式と一致しないファイルは安易に書き換えず保全
                     return False
 
+                fmt_chunk_size = struct.unpack("<I", header[16:20])[0]
+                audio_format = struct.unpack("<H", header[20:22])[0]
+                bitspersample = struct.unpack("<H", header[34:36])[0]
+                if fmt_chunk_size != 16 or audio_format != 1 or bitspersample != 16:
+                    return False
+
                 curr_riff_size = struct.unpack("<I", header[4:8])[0]
                 curr_data_size = struct.unpack("<I", header[40:44])[0]
 
@@ -298,12 +306,40 @@ class SafeWaveWriter:
         env: str,
         key_info: dict,
         rec_uuid: Optional[bytes] = None,
+        rec_status: Union[RecordingStatus, int] = RecordingStatus.INTERRUPTED,
     ) -> bool:
         """
-        未確定の正常な MeSA PCM WAV ファイルに MESA 署名チャンク (120B) を安全に付与・確定する。
+        未確定の正常な MeSA PCM WAV ファイルに MESA v2 署名チャンク (120B) を安全に付与・確定する。
         クラッシュリカバリ時などで、開始証明（.meta）の検証に成功した音声の昇格・署名確定に使用。
         """
         if not os.path.exists(filepath):
+            return False
+
+        # env の Fail-Closed 厳格検証（PRODUCTION/PROD と TEST のみ許可）
+        clean_env = str(env).strip().upper() if env else ""
+        if clean_env in ("PRODUCTION", "PROD"):
+            env_tag = 1
+        elif clean_env == "TEST":
+            env_tag = 2
+        else:
+            return False
+
+        # rec_status の厳格検証
+        try:
+            status_val = int(RecordingStatus(rec_status).value)
+        except (ValueError, TypeError):
+            return False
+
+        # 既存末尾 MESA チャンクの上書き再署名防止（破損・改ざん済みファイルの保護）
+        try:
+            total_size = os.path.getsize(filepath)
+            if total_size >= 44 + MESA_TOTAL_CHUNK_LEN:
+                with open(filepath, "rb") as tf:
+                    tf.seek(total_size - MESA_TOTAL_CHUNK_LEN)
+                    tail_bytes = tf.read(MESA_TOTAL_CHUNK_LEN)
+                    if len(tail_bytes) >= 4 and tail_bytes[0:4] == MESA_FOURCC:
+                        return False
+        except Exception:
             return False
 
         # 1. WAV ヘッダの修復（データ長不整合があれば是正）
@@ -322,6 +358,7 @@ class SafeWaveWriter:
                 ):
                     return False
 
+                fmt_chunk_size = struct.unpack("<I", header[16:20])[0]
                 (
                     audio_format,
                     channels,
@@ -332,7 +369,13 @@ class SafeWaveWriter:
                 ) = struct.unpack("<HHIIHH", header[20:36])
                 data_size = struct.unpack("<I", header[40:44])[0]
 
-                if audio_format != 1 or bitspersample != 16:
+                if (
+                    fmt_chunk_size != 16
+                    or audio_format != 1
+                    or bitspersample != 16
+                    or blockalign <= 0
+                    or data_size % blockalign != 0
+                ):
                     return False
 
                 f.seek(44)
@@ -368,19 +411,18 @@ class SafeWaveWriter:
                     key_id_bytes = raw_key_id[:8]
 
                 key_id_8 = key_id_bytes.ljust(8, b"\x00")[:8]
-                clean_env = str(env).strip().upper() if env else ""
-                env_tag = 1 if clean_env in ("PRODUCTION", "PROD") else 2
 
                 if not rec_uuid or len(rec_uuid) != 16:
                     rec_uuid = uuid.uuid4().bytes
                 ts_utc = int(time.time() * 1000)
 
-                # 80バイトヘッダ
+                # 80バイトヘッダ (MESA v2)
                 header_80 = struct.pack(
-                    MESA_HEADER_FORMAT,
+                    MESA_V2_HEADER_FORMAT,
                     b"MESA",
-                    1,
+                    2,
                     env_tag,
+                    status_val,
                     key_id_8,
                     rec_uuid,
                     ts_utc,
