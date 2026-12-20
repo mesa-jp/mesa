@@ -1,5 +1,3 @@
-import math
-
 # MeSA Internal Transmission Size Specification Constants
 # NOTE: These are MeSA internal safety ceilings, NOT to be confused with Google's formal service quotas.
 INTERNAL_HTTP_PAYLOAD_CEILING_BYTES = 20_000_000 # 20 MB (decimal, 20,000,000 bytes)
@@ -43,7 +41,7 @@ def validate_audio_transmission_size(
         (is_allowed: bool, reason: str, estimated_payload_bytes: int)
     """
     if opus_bytes_len <= 0:
-        return False, "Audio data is empty (0 bytes).", 0
+        return False, "音声データが空です (0 バイト)。", 0
 
     estimated_payload = estimate_total_request_payload_size(opus_bytes_len, prompt_text)
 

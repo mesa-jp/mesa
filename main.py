@@ -4187,7 +4187,7 @@ class MeSAPrototypeApp(ctk.CTk):
         """未署名音声の送信確認モーダルを表示（TEST環境）"""
         if getattr(self, "auto_consent_unsigned", False) or os.environ.get("MESA_AUTO_CONSENT_UNSIGNED") == "1":
             return True
-        if os.environ.get("MESA_RECORDS_DIR"):
+        if not getattr(sys, "frozen", False) and os.environ.get("MESA_RECORDS_DIR"):
             if hasattr(messagebox.askyesno, "assert_called") or hasattr(messagebox.askyesno, "return_value"):
                 pass
             else:

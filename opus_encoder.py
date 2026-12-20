@@ -10,6 +10,7 @@ libopusenc (BSD-3-Clause) + ctypes + Python 標準ライブラリ (wave) によ�
 
 import os
 import sys
+import time
 import wave
 import ctypes
 
@@ -27,10 +28,6 @@ _POSSIBLE_DLL_DIRS = []
 for _b in _BASE_DIRS:
     _POSSIBLE_DLL_DIRS.append(os.path.join(_b, "lib"))
     _POSSIBLE_DLL_DIRS.append(_b)
-_POSSIBLE_DLL_DIRS.extend([
-    os.path.join(_CURRENT_DIR, "scratch", "opus_test", "pyogg"),
-    os.path.join(_CURRENT_DIR, "pyogg"),
-])
 
 DLL_DIR = None
 for candidate in _POSSIBLE_DLL_DIRS:
@@ -38,9 +35,11 @@ for candidate in _POSSIBLE_DLL_DIRS:
         DLL_DIR = candidate
         break
 
+_DLL_DIR_HANDLE = None
 if DLL_DIR and hasattr(os, "add_dll_directory"):
     try:
-        os.add_dll_directory(DLL_DIR)
+        # GC による DLL 検索パス解除を防ぐためハンドルをモジュール変数に保持
+        _DLL_DIR_HANDLE = os.add_dll_directory(DLL_DIR)
     except Exception:
         pass
 
@@ -122,6 +121,8 @@ def encode_pcm_to_opus_safe(
         raise ValueError(f"Opus エンコーダーがサポートしないサンプリングレートです: {framerate} Hz")
 
     # 1サンプルあたり2バイト (16-bit)
+    if len(raw_pcm) == 0:
+        raise ValueError("PCM データが空です (0 バイト)")
     bytes_per_sample = 2
     frame_size_bytes = channels * bytes_per_sample
     if len(raw_pcm) % frame_size_bytes != 0:
@@ -134,6 +135,8 @@ def encode_pcm_to_opus_safe(
         os.makedirs(out_dir, exist_ok=True)
 
     comments = libopusenc.ope_comments_create()
+    if not comments:
+        raise RuntimeError("libopusenc comments オブジェクトの作成に失敗しました")
     libopusenc.ope_comments_add(comments, b"ENCODER", b"MeSA-Permissive-Audio")
 
     err = ctypes.c_int(0)
@@ -146,31 +149,40 @@ def encode_pcm_to_opus_safe(
         ctypes.byref(err),
     )
     if not enc or err.value != 0:
+        raw_err_msg = libopusenc.ope_strerror(err.value)
         err_msg = (
-            libopusenc.ope_strerror(err.value).decode()
-            if libopusenc.ope_strerror(err.value)
+            raw_err_msg.decode("utf-8", errors="replace")
+            if raw_err_msg
             else "Unknown error"
         )
         libopusenc.ope_comments_destroy(comments)
         raise RuntimeError(f"libopusenc 初期化失敗 (コード {err.value}): {err_msg}")
 
+    succeeded = False
     try:
         total_samples = nframes * channels
         pcm_array = (ctypes.c_short * total_samples).from_buffer_copy(raw_pcm)
         res = libopusenc.ope_encoder_write(enc, pcm_array, nframes)
         if res != 0:
             raise RuntimeError(f"ope_encoder_write エラー: コード {res}")
-        libopusenc.ope_encoder_drain(enc)
-    except Exception:
-        if os.path.exists(opus_path):
-            try:
-                os.remove(opus_path)
-            except Exception:
-                pass
-        raise
+        drain_res = libopusenc.ope_encoder_drain(enc)
+        if drain_res != 0:
+            raise RuntimeError(f"ope_encoder_drain エラー: コード {drain_res}")
+        succeeded = True
     finally:
+        # Windows ではファイルハンドル解放後に削除する必要があるため先に destroy する
         libopusenc.ope_encoder_destroy(enc)
         libopusenc.ope_comments_destroy(comments)
+        if not succeeded and os.path.exists(opus_path):
+            for attempt in range(5):
+                try:
+                    os.remove(opus_path)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    if attempt < 4:
+                        time.sleep(0.03 + 0.02 * attempt)
 
     return os.path.getsize(opus_path)
 

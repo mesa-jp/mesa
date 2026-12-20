@@ -135,7 +135,7 @@ def get_records_dir() -> Path:
     録音データ保存ディレクトリ (<root>/records) を解決・自動作成。
     テスト分離用の環境変数 MESA_RECORDS_DIR が絶対パスで指定されている場合はそれを優先。
     """
-    custom = os.environ.get("MESA_RECORDS_DIR", "").strip()
+    custom = "" if getattr(sys, "frozen", False) else os.environ.get("MESA_RECORDS_DIR", "").strip()
     if custom and os.path.isabs(custom):
         p = Path(custom)
     else:
@@ -196,7 +196,12 @@ def get_distribution_doc_path(filename: str) -> Optional[Path]:
     - 開発環境: リポジトリルートを探索
     """
     clean_name = str(filename or "").strip()
-    if not clean_name or os.path.isabs(clean_name) or ".." in Path(clean_name).parts:
+    if (
+        not clean_name
+        or os.path.isabs(clean_name)
+        or Path(clean_name).drive
+        or ".." in Path(clean_name).parts
+    ):
         return None
 
     candidates: list[Path] = []
