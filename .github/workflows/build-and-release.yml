@@ -48,6 +48,11 @@ jobs:
           }
           Write-Host "Verified tag '$tag' matches version.py."
 
+      - name: Check repository for hardcoded secrets and API keys
+        run: |
+          python tools/check_secrets.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Create .venv_build and install build dependencies
         run: |
           python -m venv .venv_build
