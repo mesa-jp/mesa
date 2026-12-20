@@ -1,15 +1,9 @@
-import httpx
 import keyring
 from google import genai
 from google.auth import exceptions as google_auth_exceptions
-from google.genai import errors, types
 
-from model_catalog import (
-    compare_configured_and_actual_model,
-    extract_model_version,
-    is_temperature_unsupported_api_error,
-    resolve_temperature_for_model,
-)
+from app_logger import PrivacySanitizingFilter
+from model_catalog import is_temperature_unsupported_api_error
 from providers.amivoice_stt import (
     AMIVOICE_NOLOG_URL,
     DEFAULT_AMIVOICE_ENGINE,
@@ -127,14 +121,14 @@ def classify_gemini_api_error(
             user_detail = (
                 f"エラー：{code_disp}（temperature 非対応）\n"
                 "現在設定されているモデルでは詳細パラメータ（temperature）が非対応のため通信できませんでした。\n\n"
-                "新しい世代のモデル（例：gemini-3.6-flash）へ変更するか、モデル設定を見直してください。"
+                "新しい世代のモデル（例：gemini-3.6-flash / gemini-3.8-flash）へ変更するか、モデル設定を見直してください。"
             )
         else:
             msg_title = "モデル設定エラー（パラメータ非対応）"
             user_detail = (
                 f"エラー：{code_disp}（temperature 非対応）\n"
                 "現在設定されているモデルでは詳細パラメータ（temperature）が非対応のため通信できませんでした。\n\n"
-                "「AI接続設定」を開き、新しい世代のモデル（例：gemini-3.6-flash）へ変更するか、モデル設定を見直してください。"
+                "「AI接続設定」を開き、新しい世代のモデル（例：gemini-3.6-flash / gemini-3.8-flash）へ変更するか、モデル設定を見直してください。"
             )
     elif status_code == 401:
         err_code = "HTTP_401"
@@ -259,7 +253,7 @@ def _load_authorized_user_credentials():
         )
 
     try:
-        with open(target_path, "r", encoding="utf-8") as f:
+        with open(target_path, "r", encoding="utf-8-sig") as f:
             info = json.load(f)
     except json.JSONDecodeError as e:
         raise ValueError("ADCファイルのJSON解析に失敗しました。ファイルが破損している可能性があります。") from e
@@ -283,6 +277,11 @@ def _load_authorized_user_credentials():
         raise ValueError(
             f"ADC資格情報に必要な項目が不足しています ({', '.join(missing_keys)})。再認証を行ってください。"
         )
+
+    for secret_key in ("refresh_token", "client_secret"):
+        secret_val = info.get(secret_key)
+        if isinstance(secret_val, str) and secret_val.strip():
+            PrivacySanitizingFilter.register_secret(secret_val)
 
     try:
         creds = credentials.Credentials.from_authorized_user_info(

@@ -78,14 +78,38 @@ if sys.platform == "win32":
     _kernel32 = ctypes.windll.kernel32
     CRYPTPROTECT_UI_FORBIDDEN = 0x01
 
+    _crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    _crypt32.CryptProtectData.restype = wintypes.BOOL
+
+    _crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(DATA_BLOB),
+    ]
+    _crypt32.CryptUnprotectData.restype = wintypes.BOOL
+
+    _kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    _kernel32.LocalFree.restype = wintypes.HLOCAL
+
     def dpapi_encrypt(data: bytes) -> bytes:
         """Windows DPAPI (CryptProtectData) によるインメモリ暗号化"""
         if not isinstance(data, bytes):
             raise TypeError("data must be bytes")
-        in_blob = DATA_BLOB(
-            len(data),
-            ctypes.cast(ctypes.create_string_buffer(data), ctypes.POINTER(ctypes.c_byte)),
-        )
+        # 空バイト列でも NULL ポインタを渡すと WinError 87 になるため create_string_buffer(data, len(data)) をローカル束縛して生存保証する
+        in_buf = ctypes.create_string_buffer(data, len(data))
+        in_blob = DATA_BLOB(len(data), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_byte)))
         out_blob = DATA_BLOB()
         res = _crypt32.CryptProtectData(
             ctypes.byref(in_blob),
@@ -99,18 +123,20 @@ if sys.platform == "win32":
         if not res:
             raise ProfileSecurityError(f"DPAPI 暗号化 API の実行に失敗しました: {ctypes.WinError()}")
         try:
+            if not out_blob.pbData or out_blob.cbData == 0:
+                return b""
             return ctypes.string_at(out_blob.pbData, out_blob.cbData)
         finally:
-            _kernel32.LocalFree(out_blob.pbData)
+            if out_blob.pbData:
+                _kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
 
     def dpapi_decrypt(cipher: bytes) -> bytes:
         """Windows DPAPI (CryptUnprotectData) によるインメモリ復号"""
         if not isinstance(cipher, bytes):
             raise TypeError("cipher must be bytes")
-        in_blob = DATA_BLOB(
-            len(cipher),
-            ctypes.cast(ctypes.create_string_buffer(cipher), ctypes.POINTER(ctypes.c_byte)),
-        )
+        # API 呼び出し完了まで GC 解放されないようローカル変数に束縛する
+        in_buf = ctypes.create_string_buffer(cipher, len(cipher))
+        in_blob = DATA_BLOB(len(cipher), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_byte)))
         out_blob = DATA_BLOB()
         res = _crypt32.CryptUnprotectData(
             ctypes.byref(in_blob),
@@ -124,9 +150,12 @@ if sys.platform == "win32":
         if not res:
             raise ProfileSecurityError(f"DPAPI 復号 API の実行に失敗しました: {ctypes.WinError()}")
         try:
+            if not out_blob.pbData or out_blob.cbData == 0:
+                return b""
             return ctypes.string_at(out_blob.pbData, out_blob.cbData)
         finally:
-            _kernel32.LocalFree(out_blob.pbData)
+            if out_blob.pbData:
+                _kernel32.LocalFree(ctypes.cast(out_blob.pbData, ctypes.c_void_p))
 else:
     def dpapi_encrypt(data: bytes) -> bytes:
         raise NotImplementedError("DPAPI 暗号化は Windows プラットフォームでのみ動作します。")
@@ -146,6 +175,50 @@ class AppSettingsStatus:
 class AppSettingsCorruptionError(RuntimeError):
     """app_settings.json が破損またはI/Oエラー状態のときに通常保存を拒絶する例外 (Fail-Closed)"""
     pass
+
+
+PROD_ALLOWED_PROVIDERS = ("vertex_ai", "amivoice_bedrock")
+PROD_ALLOWED_VERTEX_REGIONS = ("asia-northeast1", "asia-northeast2")
+
+
+def _sanitize_error_text(text: str) -> str:
+    try:
+        from app_logger import PrivacySanitizingFilter
+        return PrivacySanitizingFilter.sanitize_text(text)
+    except Exception:
+        return text
+
+
+def _get_config_logger() -> logging.Logger:
+    try:
+        from app_paths import get_keyring_service_name
+        service_name = get_keyring_service_name()
+    except Exception:
+        service_name = "MedicalSOAPAssistant"
+    return logging.getLogger(service_name)
+
+
+def _check_production_profile_constraints(p: dict) -> Optional[str]:
+    """PRODUCTION 環境プロファイルの許可プロバイダ・国内リージョン・国内推論モデルを検証する。
+
+    違反時は日本語エラー理由を返し、適合時は None を返す。
+    """
+    if p.get("environment") != "PRODUCTION":
+        return None
+    prov = p.get("provider", "vertex_ai")
+    reg = p.get("region")
+    if prov not in PROD_ALLOWED_PROVIDERS:
+        return f"PRODUCTION環境では許可されていないプロバイダーです (指定値: {prov})。"
+    if prov == "amivoice_bedrock":
+        if reg != "ap-northeast-1":
+            return f"PRODUCTION環境の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。指定値: {reg}"
+        model = str(p.get("model") or "").strip()
+        if model and not model.startswith("jp."):
+            return f"PRODUCTION環境の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。指定値: {model}"
+    elif prov == "vertex_ai":
+        if reg not in PROD_ALLOWED_VERTEX_REGIONS:
+            return f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています。指定値: {reg}"
+    return None
 
 
 def unpack_and_verify_profiles_payload(raw_bytes: bytes) -> tuple[list[dict], str, dict]:
@@ -200,30 +273,28 @@ def unpack_and_verify_profiles_payload(raw_bytes: bytes) -> tuple[list[dict], st
 
     invalid_entries = []
     for p in data:
-        env = p.get("environment")
-        if env == "PRODUCTION":
-            prov = p.get("provider", "vertex_ai")
-            reg = p.get("region")
-            if prov == "amivoice_bedrock":
-                if reg != "ap-northeast-1":
-                    invalid_entries.append({
-                        "id": p.get("id"),
-                        "name": p.get("name", "名称未設定"),
-                        "region": reg,
-                    })
-            else:
-                if reg not in ("asia-northeast1", "asia-northeast2"):
-                    invalid_entries.append({
-                        "id": p.get("id"),
-                        "name": p.get("name", "名称未設定"),
-                        "region": reg,
-                    })
+        violation_reason = _check_production_profile_constraints(p)
+        if violation_reason:
+            invalid_entries.append({
+                "id": p.get("id"),
+                "name": p.get("name", "名称未設定"),
+                "provider": p.get("provider", "vertex_ai"),
+                "region": p.get("region"),
+                "reason": violation_reason,
+            })
 
     if invalid_entries:
-        names_and_regions = ", ".join(f"「{e['name']}」(指定値={e['region']})" for e in invalid_entries)
+        if all("Region" in e["reason"] for e in invalid_entries):
+            names_and_regions = ", ".join(f"「{e['name']}」(指定値={e['region']})" for e in invalid_entries)
+            msg = f"PRODUCTION環境で国内(東京/大阪)以外のRegionが指定されています: {names_and_regions}"
+        else:
+            details_text = ", ".join(
+                f"「{e['name']}」({e['reason']})" for e in invalid_entries
+            )
+            msg = f"PRODUCTION環境の設定制限違反を検出しました: {details_text}"
         return data, ProfilesStatus.REGION_VIOLATION, {
             "invalid_profiles": invalid_entries,
-            "message": f"PRODUCTION環境で国内(東京/大阪)以外のRegionが指定されています: {names_and_regions}",
+            "message": msg,
         }
 
     status = ProfilesStatus.LEGACY_VALID if is_legacy else ProfilesStatus.VALID
@@ -485,12 +556,19 @@ class ConfigManager:
                 return self._get_default_app_settings(), AppSettingsStatus.CORRUPT, self._app_settings_details
 
         status = AppSettingsStatus.LEGACY_VALID if is_legacy else AppSettingsStatus.VALID
-        self._app_settings_status = status
+        prev_status = getattr(self, "_app_settings_status", None)
         raw_details = getattr(self, "_app_settings_details", {})
-        details = dict(raw_details) if isinstance(raw_details, dict) else {}
-        details.pop("has_audio_retention_days", None)
+        # 異常状態（CORRUPT / IO_ERROR）からの回復時は旧エラー詳細を完全クリアし、
+        # 正常状態からの再読込時は既存のカスタムメタデータを保持しつつ古いエラー/移行キーのみ除去する
+        if prev_status in (AppSettingsStatus.CORRUPT, AppSettingsStatus.IO_ERROR):
+            details = {}
+        else:
+            details = dict(raw_details) if isinstance(raw_details, dict) else {}
+            for stale_key in ("error", "type", "backup_path", "has_audio_retention_days"):
+                details.pop(stale_key, None)
         if isinstance(data, dict) and "audio_retention_days" in data:
             details["has_audio_retention_days"] = True
+        self._app_settings_status = status
         self._app_settings_details = details
 
         data.pop("audio_retention_days", None)
@@ -682,28 +760,12 @@ class ConfigManager:
         return record
 
     def validate_profile_entry(self, p: dict) -> None:
-        """プロファイル設定値の整合性検証（PROD国内リージョン制限等の厳格検証）"""
+        """プロファイル設定値の整合性検証（PROD国内リージョン・許可プロバイダ・国内推論モデル等の厳格検証）"""
         if not isinstance(p, dict):
             raise ValueError("プロファイルは辞書形式である必要があります。")
-        env = p.get("environment")
-        if env == "PRODUCTION":
-            prov = p.get("provider", "vertex_ai")
-            reg = p.get("region")
-            if prov == "amivoice_bedrock":
-                if reg != "ap-northeast-1":
-                    raise ValueError(
-                        f"PRODUCTION環境の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。指定値: {reg}"
-                    )
-                model = str(p.get("model") or "").strip()
-                if model and not model.startswith("jp."):
-                    raise ValueError(
-                        f"PRODUCTION環境の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。指定値: {model}"
-                    )
-            else:
-                if reg not in ("asia-northeast1", "asia-northeast2"):
-                    raise ValueError(
-                        f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています。指定値: {reg}"
-                    )
+        violation_reason = _check_production_profile_constraints(p)
+        if violation_reason:
+            raise ValueError(violation_reason)
 
     def _quarantine_profiles(self, raw_bytes: bytes, status: str) -> str | None:
         """
@@ -828,7 +890,7 @@ class ConfigManager:
         if not os.path.exists(self.profiles_path):
             self._initialize_defaults()
             if not os.path.exists(self.profiles_path):
-                raise ProfileSecurityError(f"プロファイル設定ファイル({self.profiles_path})が見つかりません。")
+                raise ProfileSecurityError("プロファイル設定ファイル(profiles.dat)が見つかりません。")
 
         data, status, details = self.load_profiles_with_status()
         if status in (
@@ -837,15 +899,19 @@ class ConfigManager:
             ProfilesStatus.DECRYPT_ERROR,
             ProfilesStatus.IO_ERROR,
         ):
-            err = details.get("error", "設定ファイル異常")
+            err = _sanitize_error_text(str(details.get("error", "設定ファイル異常")))
             raise ProfileSecurityError(
-                f"プロファイル設定ファイル({self.profiles_path})の読み込みに失敗しました ({status}): {err}。"
+                f"プロファイル設定ファイル(profiles.dat)の読み込みに失敗しました ({status}): {err}。"
                 "安全のため上書きや自動初期化は行いません。"
             )
         if status == ProfilesStatus.REGION_VIOLATION:
-            msg = details.get("message", "リージョン違反")
+            msg = _sanitize_error_text(str(details.get("message", "リージョン違反")))
+            if "Region" in msg:
+                reason_text = f"PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています ({msg})"
+            else:
+                reason_text = f"PRODUCTION環境の設定制限違反 ({msg})"
             raise ProfileSecurityError(
-                f"プロファイル設定データ({self.profiles_path})の検証に失敗しました: PRODUCTION環境のRegionは国内(東京/大阪)のみ許可されています ({msg})。"
+                f"プロファイル設定データ(profiles.dat)の検証に失敗しました: {reason_text}。"
                 "安全のため上書きや自動初期化は行いません。"
             )
         return data
@@ -853,7 +919,7 @@ class ConfigManager:
     def save_profiles(self, profiles_list):
         """
         プロファイル設定リストを検証し、DPAPI で暗号化後、
-        9バイトヘッダ b'MESA_DAT\x01' を付与してアトミックに profiles.dat へ保存。
+        9バイトヘッダ b'MESA_DAT\\x02' を付与してアトミックに profiles.dat へ保存。
         設定ファイルが破損・復号不能・I/Oエラー状態の場合は通常保存を拒絶 (Fail-Closed)。
         """
         if not self.is_profiles_save_permitted():
@@ -872,7 +938,7 @@ class ConfigManager:
         try:
             encrypted_bytes = dpapi_encrypt(json_bytes)
         except Exception as e:
-            raise ProfileSecurityError(f"DPAPI 暗号化に失敗したため保存を中止しました: {e}")
+            raise ProfileSecurityError(f"DPAPI 暗号化に失敗したため保存を中止しました: {_sanitize_error_text(str(e))}")
 
         payload = DPAPI_HEADER + encrypted_bytes
 
@@ -881,7 +947,9 @@ class ConfigManager:
             self._profiles_status = ProfilesStatus.VALID
             self._profiles_details = {}
         except Exception as e:
-            raise ProfileSecurityError(f"設定ファイル({self.profiles_path})のアトミック保存に失敗しました: {e}")
+            raise ProfileSecurityError(
+                f"設定ファイル(profiles.dat)のアトミック保存に失敗しました: {_sanitize_error_text(str(e))}"
+            )
 
     def recreate_profiles_with_verified_backup(self) -> tuple[list[dict], str]:
         """
@@ -997,7 +1065,7 @@ class ConfigManager:
         self._profiles_status = ProfilesStatus.VALID
         self._profiles_details = {}
         try:
-            logger = logging.getLogger("MedicalSOAPAssistant")
+            logger = _get_config_logger()
             logger.info(
                 f"[監査ログ] プロファイル設定再作成成功: 既存設定を退避・検証し、新規プロファイル設定(両方非アクティブ)を作成しました "
                 f"(backup={os.path.basename(backup_path)}, profiles_count={len(new_profiles)})"
@@ -1048,7 +1116,7 @@ class ConfigManager:
                     return f.read()
             except Exception as e:
                 raise RuntimeError(
-                    f"SOAP生成指示ファイル({self.soap_instructions_path})の読み込みに失敗しました: {e}"
+                    f"SOAP生成指示ファイル(soap_instructions.txt)の読み込みに失敗しました: {_sanitize_error_text(str(e))}"
                 )
 
         if os.path.exists(self.legacy_prompt_path):
@@ -1059,7 +1127,7 @@ class ConfigManager:
                 return text
             except Exception as e:
                 raise RuntimeError(
-                    f"旧プロンプト設定ファイル({self.legacy_prompt_path})の読み込みに失敗しました: {e}"
+                    f"旧プロンプト設定ファイル(system_prompt.txt)の読み込みに失敗しました: {_sanitize_error_text(str(e))}"
                 )
 
         return self.DEFAULT_SOAP_INSTRUCTIONS
@@ -1097,6 +1165,9 @@ class ConfigManager:
                         data["terms"] = []
                     if "enabled" not in data:
                         data["enabled"] = True
+                    elif not isinstance(data["enabled"], bool):
+                        # 文字列 "false" 等が truthy 扱いで有効化される事故を防ぐため非 bool は安全側に無効化
+                        data["enabled"] = False
                     if "instruction" not in data or not isinstance(data["instruction"], str):
                         data["instruction"] = self.DEFAULT_DICT_INSTRUCTION
                     return data
@@ -1108,13 +1179,17 @@ class ConfigManager:
                     }
                 raise ValueError("辞書データの形式が不正です (オブジェクトまたはリストである必要があります)")
         except Exception as e:
-            raise RuntimeError(f"辞書設定ファイル({self.dict_path})の読み込みに失敗しました: {e}")
+            raise RuntimeError(
+                f"辞書設定ファイル(dictionary.json)の読み込みに失敗しました: {_sanitize_error_text(str(e))}"
+            )
 
     def save_dictionary(self, dict_data: dict):
         try:
             atomic_write_json(self.dict_path, dict_data, indent=2, ensure_ascii=False)
         except Exception as e:
-            raise RuntimeError(f"辞書設定ファイル({self.dict_path})の保存に失敗しました: {e}")
+            raise RuntimeError(
+                f"辞書設定ファイル(dictionary.json)の保存に失敗しました: {_sanitize_error_text(str(e))}"
+            )
 
     def get_formatted_dictionary_prompt(self, dict_data: dict = None) -> str:
         if dict_data is None:

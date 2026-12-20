@@ -9,6 +9,7 @@ MeSA モデル一覧・temperature 判定・実処理モデル (modelVersion) �
 """
 
 import json
+import math
 import os
 from typing import Optional
 
@@ -75,7 +76,12 @@ def _validate_catalog_schema(data: object) -> bool:
             return False
         if send_temp and "temperature" in entry:
             temp_val = entry.get("temperature")
-            if isinstance(temp_val, bool) or not isinstance(temp_val, (int, float)):
+            if (
+                isinstance(temp_val, bool)
+                or not isinstance(temp_val, (int, float))
+                or not math.isfinite(temp_val)
+                or not (0.0 <= float(temp_val) <= 2.0)
+            ):
                 return False
 
     if "verified_models_note" in data and data["verified_models_note"] is not None:
@@ -103,7 +109,7 @@ def load_model_catalog_with_status(
         return fallback, "missing", "モデル一覧ファイルが見つかりません。"
 
     try:
-        with open(target, "r", encoding="utf-8") as f:
+        with open(target, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
     except Exception:
         return fallback, "corrupt", "モデル一覧ファイルの読み込みまたはJSON解析に失敗しました。"
@@ -124,7 +130,7 @@ def get_provider_model_candidates(
     providers = catalog_data.get("providers") if isinstance(catalog_data, dict) else None
     if isinstance(providers, dict):
         cands = providers.get(provider)
-        if isinstance(cands, list) and all(isinstance(x, str) and x.strip() for x in cands):
+        if isinstance(cands, list) and len(cands) > 0 and all(isinstance(x, str) and x.strip() for x in cands):
             return [x.strip() for x in cands]
     return list(FALLBACK_PROVIDER_CANDIDATES.get(provider, FALLBACK_PROVIDER_CANDIDATES["google_ai_studio"]))
 
@@ -199,6 +205,13 @@ def resolve_temperature_for_model(
 
     if matched_entry.get("send_temperature") is True:
         val = matched_entry.get("temperature", 0.0)
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))
+            or not math.isfinite(val)
+            or not (0.0 <= float(val) <= 2.0)
+        ):
+            return None, "catalog_unavailable"
         return float(val), "listed_send"
 
     return None, "listed_omit"
