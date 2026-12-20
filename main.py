@@ -4308,13 +4308,17 @@ class MeSAPrototypeApp(ctk.CTk):
         self.set_status("その他設定を保存・反映しました", level="normal")
 
     def _on_settings_backup_imported(self, applied_sections: list[str]):
+        hotkey_results = None
         if "general_settings" in applied_sections:
             prefs = self.config_manager.get_ui_preferences()
             self._apply_hotkey_preferences(prefs)
+            if self.hotkey_manager is not None:
+                hotkey_results = self.hotkey_manager.last_results
             if self.mini_gui is not None:
                 self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
                 self.mini_gui.set_layout(str(prefs.get("minigui_layout", "vertical")))
         self.set_status("設定バックアップをインポートしました", level="normal")
+        return hotkey_results
 
     # ------------------------------------------------------------------
     # Phase 2B: グローバルショートカット & miniGUI 連携

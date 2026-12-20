@@ -18,6 +18,7 @@ Design notes:
 
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
@@ -142,6 +143,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
         self._topmost = bool(topmost)
         self._initial_pos = initial_pos if isinstance(initial_pos, dict) else None
         self._pos_positioned = False
+        self._last_notified_pos: Optional[Tuple[int, int]] = None
         self._closed = False
 
         # Cached state so layout rebuild preserves current display immediately
@@ -452,6 +454,11 @@ class MiniGuiWindow(ctk.CTkToplevel):
     def _apply_state_to_widgets(self) -> None:
         if self._closed:
             return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
         palette = get_env_palette(self._environment)
 
         if self._env_badge is not None:
@@ -474,7 +481,8 @@ class MiniGuiWindow(ctk.CTkToplevel):
             self._lbl_timer.configure(text=self._elapsed_text, text_color=timer_color)
 
         if self._volume_bar is not None:
-            clamped = max(0.0, min(1.0, float(self._volume_level)))
+            raw_vol = float(self._volume_level) if math.isfinite(self._volume_level) else 0.0
+            clamped = max(0.0, min(1.0, raw_vol))
             bar_color = get_volume_bar_color(
                 self._warning_state, is_recording=self._is_recording
             )
@@ -545,7 +553,11 @@ class MiniGuiWindow(ctk.CTkToplevel):
         if elapsed_text is not None:
             self._elapsed_text = str(elapsed_text)
         if volume_level is not None:
-            self._volume_level = float(volume_level)
+            try:
+                lv = float(volume_level)
+                self._volume_level = lv if math.isfinite(lv) else 0.0
+            except (TypeError, ValueError):
+                self._volume_level = 0.0
         if warning_state is not None:
             self._warning_state = str(warning_state)
         if can_start is not None:
@@ -580,7 +592,8 @@ class MiniGuiWindow(ctk.CTkToplevel):
         if self._on_position_change is None:
             return
         pos = self.get_current_position()
-        if pos is not None:
+        if pos is not None and pos != self._last_notified_pos:
+            self._last_notified_pos = pos
             try:
                 self._on_position_change(pos[0], pos[1])
             except Exception:

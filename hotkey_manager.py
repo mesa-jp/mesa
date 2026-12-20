@@ -39,6 +39,7 @@ ACTION_MINIGUI_TOGGLE = "minigui_toggle"
 
 # Common Win32 error code when another app already registered the same combo
 ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+MAX_POLL_MESSAGES = 64
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,8 @@ if sys.platform == "win32":
             hits: List[int] = []
             msg = _MSG()
             # Filter strictly to WM_HOTKEY so Tkinter's own messages stay untouched.
-            while self._user32.PeekMessageW(
+            # Bound messages drained per tick to avoid blocking the GUI thread on anomalous floods.
+            while len(hits) < MAX_POLL_MESSAGES and self._user32.PeekMessageW(
                 ctypes.byref(msg), None, WM_HOTKEY, WM_HOTKEY, PM_REMOVE
             ):
                 hits.append(int(msg.wParam))
@@ -260,7 +262,18 @@ class HotkeyManager:
                 )
                 continue
 
-            ok, err = self._backend.register(spec.hotkey_id, spec.modifiers, spec.vk)
+            try:
+                ok, err = self._backend.register(spec.hotkey_id, spec.modifiers, spec.vk)
+            except Exception as exc:
+                results[action] = HotkeyRegistrationResult(
+                    action=action,
+                    display=spec.display,
+                    enabled=True,
+                    registered=False,
+                    error_code=-1,
+                    message=f"{spec.display} の登録処理中にエラーが発生しました（{type(exc).__name__}）。",
+                )
+                continue
             if ok:
                 self._registered_actions.add(action)
                 results[action] = HotkeyRegistrationResult(
