@@ -2,7 +2,7 @@
 
 ---
 
-## [v2.2.0-beta.1] - 2026-12-19 (Open Beta)
+## [v2.2.0-beta.1] - 2026-12-20 (Open Beta)
 
 ### 国内 ZDR 2 段階接続（AmiVoice nolog ＋ Amazon Bedrock 東京/`jp.*`）の新設
 - **プロバイダー基盤の刷新（`providers/`）**：従来の Google 一体型（Google AI Studio / Vertex AI）に加え、音声認識（STT）→ SOAP 生成（LLM）の 2 段階パイプライン（`TwoStageSoapProvider`）を新設しました（将来のオンプレミス LAN 接続や院内中継ゲートウェイ増設にも対応できる共通契約設計、新規 pip 依存ライブラリゼロ）。
@@ -10,6 +10,7 @@
 - **Amazon Bedrock Runtime（東京 `ap-northeast-1` / `jp.*`）連携**：データ保持設定（「設定 → データ保持なし」）が適用される標準 `bedrock-runtime` エンドポイントおよび日本国内クロスリージョン推論プロファイル（`jp.*` プレフィックス、既定 `jp.anthropic.claude-sonnet-4-6`）に強制固定し、短期（12 時間）/ 長期共通の Bearer API キーに対応しました。
 - **Claude 向けシステムプロンプト優越性の構造化**：Bedrock 送信時に `<system_policy priority="highest" override_user="strict">`・`<user_formatting_preferences priority="low">`・`<transcript>` の XML 階層で権限境界を分離し、システム指示と競合するユーザー指示への耐性を強化しました（Gemini 側の固定システムプロンプト本文は不変）。
 - **送信中 3 段階進捗表示**：2 段階プロバイダー利用時は `[1/3] Ogg Opus 圧縮` → `[2/3] AmiVoice (nolog) 文字起こし` → `[3/3] Amazon Bedrock (東京/JP) SOAP 下書き生成` と段階表示するようにしました。
+- **2 系統接続テスト・エラー切り分け強化**：接続テスト時に AmiVoice（無音 0.2 秒疎通・無料枠消費ゼロ・`code="o"` 正常扱い）と Amazon Bedrock の双方を一括検証して原因を切り分け表示し、送信時 `401` 検知で未確認状態へ自動リセットするようにしました。またプロファイル複製時の API キー表示を常時伏字（`*`）に固定しました。
 
 ### 資格情報保護・設定ファイル版数（`profiles.dat` v2）・文書改訂
 - **Windows 資格情報マネージャーの長尺キー自動分割保存**：Amazon Bedrock 短期キー（約 1,300 文字超）が Windows `CredWrite` 1 エントリ上限（2,560 バイト）を超える問題に対応するため、2 鍵（`:stt` / `:llm`）管理および長尺キーの 900 文字単位自動分割保存・復元（欠損時 Fail-Closed）・ロールバック・一括削除を実装しました。

@@ -20,6 +20,9 @@ numpy==2.5.4
 google-genai==2.31.0
 pydantic==2.14.1
 
+# HTTP Client (Direct REST for AmiVoice nolog & Amazon Bedrock Runtime)
+httpx==0.28.1
+
 # Note on Audio Encoding:
 # Audio compression to Ogg Opus is performed directly via MeSA's opus_encoder.py
 # using the bundled BSD-3-Clause native DLLs (libogg.dll, opus.dll, opusenc.dll).

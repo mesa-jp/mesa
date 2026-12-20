@@ -84,8 +84,8 @@ MeSA は開発元の中継サーバーを持たず、利用者ご自身の Googl
        ├── licenses/                 (第三者ライセンス原文一式)
        └── docs/
            ├── USER_MANUAL.md                   (基本操作マニュアル)
-           ├── USER_TERMS_AND_DISCLAIMER.md     (利用規約・免責事項 第16版)
-           └── DATA_PRIVACY_AND_SECURITY_POLICY.md (データ保護仕様 第19版)
+           ├── USER_TERMS_AND_DISCLAIMER.md     (利用規約・免責事項 第17版)
+           └── DATA_PRIVACY_AND_SECURITY_POLICY.md (データ保護仕様 第20版)
     ※`MeSA.exe` 単体だけを別の場所へ移動すると起動しません。必ず展開
       フォルダごと保管し、必要に応じてショートカットを作成してください。
 
@@ -277,8 +277,8 @@ A5. ログは `%LOCALAPPDATA%\MedicalSOAPAssistant\logs\app.log` に保存され
 ・同梱文書
   - 全体概要　　　　　　　　：README.md
   - 基本操作マニュアル　　　：docs\USER_MANUAL.md
-  - 利用規約・免責事項　　　：docs\USER_TERMS_AND_DISCLAIMER.md（第16版）
-  - データ保護・プライバシー：docs\DATA_PRIVACY_AND_SECURITY_POLICY.md（第19版）
+  - 利用規約・免責事項　　　：docs\USER_TERMS_AND_DISCLAIMER.md（第17版）
+  - データ保護・プライバシー：docs\DATA_PRIVACY_AND_SECURITY_POLICY.md（第20版）
 
 ・Google 公式資料（2026年12月10日確認時点）
   - Google AI Studio　　　　　：https://aistudio.google.com/
