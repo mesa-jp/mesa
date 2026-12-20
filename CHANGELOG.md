@@ -2,6 +2,36 @@
 
 ---
 
+## [v2.3.1-beta.1] - 2026-12-21 (Open Beta)
+
+### セキュリティ・安全性・信頼性の包括ハードニング（第1弾〜第6弾）
+外部レビューおよび全コード監査に基づき、実在バグ・Fail-Closed 抜け・レースコンディション・Windows 特有の一時ファイル残留リスクを包括的に解消しました（新規 pip 依存ライブラリゼロ、既存テスト含め **52 モジュール / 761 テスト** 全件パス）。
+
+- **メモリ安全性・Windows 暗号化 API の堅牢化（`config_manager.py` / `audio_recorder.py` / `single_instance.py`）**
+  - `dpapi_encrypt()` / `dpapi_decrypt()` における一時バッファ GC 解放リスク（Use-After-Free）を解消し、`CryptProtectData` / `CryptUnprotectData` / `LocalFree` の 64-bit `argtypes` / `restype` を明示定義（空バイト列 `b""` のラウンドトリップ含む）。
+  - `SetThreadExecutionState` の `DWORD` 型定義、`CreateMutexW` 直前の `set_last_error(0)`、および `SingleInstanceLocker.acquire()` の二重呼び出し冪等ガードを追加。
+- **録音・音声署名・Opus 変換・ファイル保全の不具合修正（`audio_recorder.py` / `safe_wave_writer.py` / `opus_encoder.py` / `audio_processor.py` / `audio_provenance_validator.py` / `storage_utils.py`）**
+  - `stop_recording()` の停止順序を **①入力ストリーム停止・クローズ → ②終了状態確定 → ③録画フラグ解除・番兵投入 → ④ライター `join()`** へ修正し、フレーム取りこぼし・ステータス確定競合を解消。`join()` タイムアウト検知、リネーム失敗時の `filename` 整合、`int16(-32768)` オーバーフロー対策（`int32` 昇格）、一時ファイル削除リトライを追加。
+  - `SafeWaveWriter.sign_existing_wav_file()` の MESA v2 `struct.pack` 引数不一致（100% 失敗していた実在バグ）を修正し、`env` 判定 Fail-Closed・既存 MESA チャンク上書き防止・奇数バイト PCM 拒否・`repair_wav_header()` の `fmt` 検証・4 GiB 上限ガードを追加。
+  - `opus_encoder.py` のエラー時クリーンアップを **`ope_encoder_destroy()` 完了後のリトライ削除** へ修正し、Windows での一時 Opus ファイル残留を解消。`ope_encoder_drain()` 戻り値チェック、DLL ディレクトリハンドル保持、空 PCM 拒否、comments NULL チェック、不要な開発用探索パス整理を実施（日本語非 ASCII パスでの正常変換も実測確認済み）。
+  - `audio_provenance_validator.py` で `fmt` チャンク・`data`〜`mesa` 厳格隣接一致検証（余剰バイト挿入を `TAMPERED` 検知）、PCM 本体内の偶然の `mesa` 誤検知回避、`current_env` の Fail-Closed 化を実施。
+  - `audio_processor.py` で 512 MB 入力上限ガード、FFmpeg `-nostdin`/`DEVNULL`/`abspath`、一時ファイル削除リトライ＆警告サニタイズ、早期 return `error_code` と `main.py` `ALLOWED_CODES` 整合、汎用タイムアウト文言、固定システム指示の定数化を実施。
+  - `storage_utils.py` で `os.replace()` 短時間リトライ、読み取り専用一時ファイルの `chmod` 再削除、`allow_nan=False`、ログサニタイズを実施。
+- **ZDR プロバイダー・設定・認証保護・UI の堅牢化（`providers/` / `ai_client.py` / `model_catalog.py` / `settings_transfer.py` / `key_vault_manager.py` / `app_logger.py` / `app_paths.py` / `terms_consent.py` / `hotkey_manager.py` / `mini_gui_window_ctk.py` / `other_settings_dialog_ctk.py`）**
+  - AmiVoice `/v1/nolog/recognize` 完全 URL 一致検証、空文字起こし検知統一、話者ラベル継承、タイムアウト／ネットワーク例外ラップ、`profileWords` 超過警告。
+  - Bedrock `test_connection()` の `temperature` 省略、`refusal` / `model_context_window_exceeded` 停止理由マッピング、HTTP 400 / 入力長超過分類、`follow_redirects=False`。
+  - Gemini `candidates` / `finish_reason`（`Enum` 対応）検証後の `response.text` 安全取得、`api_key`・ADC `refresh_token`/`client_secret` の実行時シークレット登録、エラー詳細サニタイズ、`model` 非空検証、`model_catalog.py` の `temperature` 有限値・範囲（0.0〜2.0）検証と空リストフォールバック、UTF-8 BOM 対応。
+  - `PRODUCTION` 許可プロバイダ（`vertex_ai` / `amivoice_bedrock`）および `jp.*` モデルの保存・読込双方での一貫厳格化、`dictionary.enabled` 非 `bool` の安全側無効化、`app_settings.json` 異常回復時の旧エラー詳細クリア、例外メッセージからの生フルパス排除。
+  - `settings_transfer.py`（UTF-8 BOM・再帰深さ上限・禁止キー拡張・事前読取検証）、`key_vault_manager.py`（`os.listdir` Fail-Closed・`DEGRADED_BACKUP_FAILED` 時の `active_key_info=None`・`winerror == 1168`・`math.isfinite`・`hmac.compare_digest`）、`providers/credentials.py`（孤立チャンク清掃・`WinVaultKeyring` 検証）、`app_logger.py`（Windows パス/URL エンコード秘匿・`unregister_secret` URL エンコード解除・ハンドラ再利用・`sys.stderr is None` 保護）。
+  - `terms_consent.py` で規約ファイル不在・読込失敗時の同意不可 Fail-Closed 制御、`TermsViewerDialog` の条件付き再グラブ、UTF-8 BOM 対応、小型画面での高さクランプを実装。
+  - `hotkey_manager.py` の `register()` 例外保護・`MAX_POLL_MESSAGES = 64` 上限、`mini_gui_window_ctk.py` の破棄後ガード・座標通知重複抑止（二重書込解消）・音量 `math.isfinite()` ガード、`other_settings_dialog_ctk.py` のメールコピー後タイマー解除＆`_close()` 統一・インポート後ホットキー状態更新・`.md` 関連付けなし（`WinError 1155`）時のメモ帳フォールバックを実装。
+  - `app_paths.py` / `main.py` で本番ビルド（`sys.frozen`）時の `MESA_RECORDS_DIR` 環境変数バイパス遮断とドライブ相対パス拒否を追加。
+
+### 互換性
+- **`profiles.dat` v2 および利用規約（第17版）・データ保護仕様書（第20版）は変更なし**（`v2.3.0-beta.1` から再同意・設定移行なしでそのまま利用できます）。
+
+---
+
 ## [v2.3.0-beta.1] - 2026-12-20 (Open Beta)
 
 ### 診察中・訪問診療向け UX アップデート（Phase 2B）
