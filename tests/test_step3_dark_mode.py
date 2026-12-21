@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import customtkinter as ctk
 
@@ -93,6 +93,11 @@ class TestUiThemeCore(unittest.TestCase):
             ("SOAP unclear paren highlight", ui_theme.SOAP_UNCLEAR_PAREN_FG, ui_theme.SOAP_UNCLEAR_PAREN_BG),
             ("SOAP unclear keyword highlight", ui_theme.SOAP_UNCLEAR_KW_FG, ui_theme.SOAP_UNCLEAR_KW_BG),
             ("REC unavailable btn text on bg", ui_theme.REC_BTN_UNAVAILABLE_TEXT, ui_theme.REC_BTN_UNAVAILABLE_BG),
+            ("Plan B primary btn dark", ui_theme.BTN_PRIMARY_TEXT, ui_theme.BTN_PRIMARY_BG),
+            ("Plan B success btn dark", ui_theme.BTN_SUCCESS_TEXT, ui_theme.BTN_SUCCESS_BG),
+            ("Plan B danger btn dark", ui_theme.BTN_DANGER_TEXT, ui_theme.BTN_DANGER_BG),
+            ("Plan B warning btn dark", ui_theme.BTN_WARNING_TEXT, ui_theme.BTN_WARNING_BG),
+            ("Plan B orange btn dark", ui_theme.BTN_ORANGE_TEXT, ui_theme.BTN_ORANGE_BG),
         ]
         for label, fg_tok, bg_tok in dark_pairs:
             ratio = _contrast_ratio(
@@ -387,6 +392,43 @@ class TestMainWindowLiveThemeSwitch(unittest.TestCase):
         try:
             self.assertEqual(app._current_appearance_mode, "dark")
             self.assertEqual(ui_theme.get_effective_mode(), "dark")
+        finally:
+            try:
+                app.destroy()
+            except Exception:
+                pass
+
+    def test_dark_to_system_syncs_immediately_without_stale_dark_widgets(self):
+        from customtkinter.windows.widgets.appearance_mode.appearance_mode_tracker import (
+            AppearanceModeTracker,
+        )
+
+        app = MeSAPrototypeApp(records_dir=self.records_dir, require_terms_consent=False)
+        app.withdraw()
+        try:
+            # First switch to dark mode
+            app.apply_ui_appearance_mode("dark")
+            self.assertEqual(ui_theme.get_effective_mode(), "dark")
+            self.assertEqual(app.listbox.cget("bg"), ui_theme.resolve_color(ui_theme.BG_INPUT, "dark"))
+            self.assertEqual(app.main_mic_canvas.cget("bg"), ui_theme.resolve_color(ui_theme.BG_WINDOW, "dark"))
+
+            # Simulate Windows OS being in Light mode (0) and switch Dark -> System
+            with patch.object(AppearanceModeTracker, "detect_appearance_mode", return_value=0):
+                app.apply_ui_appearance_mode("system")
+
+            # Must synchronously resolve to Light (no leftover dark tk/resolve_color widgets)
+            self.assertEqual(app._current_appearance_mode, "system")
+            self.assertEqual(ui_theme.get_effective_mode(), "light")
+            self.assertEqual(app.listbox.cget("bg"), "#ffffff")
+            self.assertEqual(app.main_mic_canvas.cget("bg"), "#f5f6f8")
+            self.assertEqual(app.text_result._textbox.tag_cget("initial_credo", "foreground"), "#546e7a")
+            self.assertEqual(app.status_label.cget("text_color"), "#374151")
+
+            # Simulate live OS switch Light -> Dark callback while app is open in system mode
+            with patch.object(ui_theme, "get_effective_mode", return_value="dark"):
+                app._set_appearance_mode("Dark")
+            self.assertEqual(app.listbox.cget("bg"), ui_theme.resolve_color(ui_theme.BG_INPUT, "dark"))
+            self.assertEqual(app.main_mic_canvas.cget("bg"), ui_theme.resolve_color(ui_theme.BG_WINDOW, "dark"))
         finally:
             try:
                 app.destroy()

@@ -199,6 +199,43 @@ ACCENT_WARNING_HOVER: Tuple[str, str] = ("#b45309", "#b45309")
 ACCENT_ORANGE: Tuple[str, str] = ("#ef6c00", "#ea580c")
 ACCENT_ORANGE_HOVER: Tuple[str, str] = ("#e65100", "#c2410c")
 
+# Primary / Success / Danger / Warning action buttons (Plan B)
+# Light: preserved solid fills; Dark: deep tinted fills + bright border & crisp light text (WCAG AAA)
+BTN_PRIMARY_BG: Tuple[str, str] = ("#1976d2", "#163357")
+BTN_PRIMARY_HOVER: Tuple[str, str] = ("#1565c0", "#1d4372")
+BTN_PRIMARY_BORDER: Tuple[str, str] = ("#0d47a1", "#60a5fa")
+BTN_PRIMARY_TEXT: Tuple[str, str] = ("#ffffff", "#eff6ff")
+
+BTN_PRIMARY_DEEP_BG: Tuple[str, str] = ("#1d4ed8", "#163357")
+BTN_PRIMARY_DEEP_HOVER: Tuple[str, str] = ("#1e40af", "#1d4372")
+
+BTN_PRIMARY_DARK_BG: Tuple[str, str] = ("#1565c0", "#163357")
+BTN_PRIMARY_DARK_HOVER: Tuple[str, str] = ("#0d47a1", "#1d4372")
+
+BTN_SUCCESS_BG: Tuple[str, str] = ("#2e7d32", "#123c26")
+BTN_SUCCESS_HOVER: Tuple[str, str] = ("#1b5e20", "#195033")
+BTN_SUCCESS_ACTIVE: Tuple[str, str] = ("#1b5e20", "#1b5e3a")
+BTN_SUCCESS_BORDER: Tuple[str, str] = ("#1b5e20", "#34d399")
+BTN_SUCCESS_TEXT: Tuple[str, str] = ("#ffffff", "#ecfdf5")
+
+BTN_SAVE_GREEN_BG: Tuple[str, str] = ("#388e3c", "#123c26")
+BTN_SAVE_GREEN_HOVER: Tuple[str, str] = ("#2e7d32", "#195033")
+
+BTN_DANGER_BG: Tuple[str, str] = ("#c62828", "#521820")
+BTN_DANGER_HOVER: Tuple[str, str] = ("#b71c1c", "#6b1f29")
+BTN_DANGER_BORDER: Tuple[str, str] = ("#8e0000", "#f87171")
+BTN_DANGER_TEXT: Tuple[str, str] = ("#ffffff", "#fee2e2")
+
+BTN_WARNING_BG: Tuple[str, str] = ("#d97706", "#4a2c0a")
+BTN_WARNING_HOVER: Tuple[str, str] = ("#b45309", "#633b0e")
+BTN_WARNING_BORDER: Tuple[str, str] = ("#b45309", "#fbbf24")
+BTN_WARNING_TEXT: Tuple[str, str] = ("#ffffff", "#fef3c7")
+
+BTN_ORANGE_BG: Tuple[str, str] = ("#ef6c00", "#4a2508")
+BTN_ORANGE_HOVER: Tuple[str, str] = ("#e65100", "#63320c")
+BTN_ORANGE_BORDER: Tuple[str, str] = ("#e65100", "#fb923c")
+BTN_ORANGE_TEXT: Tuple[str, str] = ("#ffffff", "#ffedd5")
+
 # Soft-tinted outline buttons (blue / green / red / orange / teal)
 TINT_BLUE_BG: Tuple[str, str] = ("#e3f2fd", "#172c47")
 TINT_BLUE_HOVER: Tuple[str, str] = ("#bbdefb", "#1e3a5f")
@@ -421,6 +458,14 @@ def apply_appearance_mode(mode: Optional[str]) -> str:
     normalized = normalize_appearance_mode(mode)
     try:
         ctk.set_appearance_mode(_CTK_MODE_MAP[normalized])
+        if normalized == "system":
+            # CustomTkinter's set_appearance_mode("System") defers OS detection to a 30ms after() loop;
+            # synchronize immediately so resolve_color() / ttk styles reflect the real OS theme right away.
+            from customtkinter.windows.widgets.appearance_mode.appearance_mode_tracker import (
+                AppearanceModeTracker,
+            )
+
+            AppearanceModeTracker.init_appearance_mode()
     except Exception:
         pass
     apply_ttk_theme()

@@ -69,6 +69,8 @@ class CTKMessageBox(ctk.CTkToplevel):
         header_text: Optional[str] = None,
         btn_primary_color: Optional[ui_theme.ColorToken] = None,
         btn_primary_hover: Optional[ui_theme.ColorToken] = None,
+        btn_primary_border: Optional[ui_theme.ColorToken] = None,
+        btn_primary_text: Optional[ui_theme.ColorToken] = None,
     ):
         super().__init__(parent)
         self.result = False if dialog_type == "yes_no" else True
@@ -97,26 +99,36 @@ class CTKMessageBox(ctk.CTkToplevel):
         if icon_type == "error":
             header_color = ui_theme.TEXT_ERROR
             icon_badge = "❌"
-            def_btn_color = ui_theme.ACCENT_DANGER
-            def_btn_hover = ui_theme.ACCENT_DANGER_HOVER
+            def_btn_color = ui_theme.BTN_DANGER_BG
+            def_btn_hover = ui_theme.BTN_DANGER_HOVER
+            def_btn_border = ui_theme.BTN_DANGER_BORDER
+            def_btn_text = ui_theme.BTN_DANGER_TEXT
         elif icon_type == "warning":
             header_color = ui_theme.TEXT_WARNING
             icon_badge = "⚠️"
-            def_btn_color = ui_theme.ACCENT_WARNING
-            def_btn_hover = ui_theme.ACCENT_WARNING_HOVER
+            def_btn_color = ui_theme.BTN_WARNING_BG
+            def_btn_hover = ui_theme.BTN_WARNING_HOVER
+            def_btn_border = ui_theme.BTN_WARNING_BORDER
+            def_btn_text = ui_theme.BTN_WARNING_TEXT
         elif icon_type == "question":
             header_color = ui_theme.TEXT_INFO
             icon_badge = "❓"
-            def_btn_color = ui_theme.ACCENT_BLUE_DARK
-            def_btn_hover = ui_theme.ACCENT_BLUE_DARK_HOVER
+            def_btn_color = ui_theme.BTN_PRIMARY_DARK_BG
+            def_btn_hover = ui_theme.BTN_PRIMARY_DARK_HOVER
+            def_btn_border = ui_theme.BTN_PRIMARY_BORDER
+            def_btn_text = ui_theme.BTN_PRIMARY_TEXT
         else:
             header_color = ui_theme.TEXT_SUCCESS
             icon_badge = "ℹ️"
-            def_btn_color = ui_theme.ACCENT_SUCCESS
-            def_btn_hover = ui_theme.ACCENT_SUCCESS_HOVER
+            def_btn_color = ui_theme.BTN_SUCCESS_BG
+            def_btn_hover = ui_theme.BTN_SUCCESS_HOVER
+            def_btn_border = ui_theme.BTN_SUCCESS_BORDER
+            def_btn_text = ui_theme.BTN_SUCCESS_TEXT
 
         btn_primary_color = btn_primary_color or def_btn_color
         btn_primary_hover = btn_primary_hover or def_btn_hover
+        btn_primary_border = btn_primary_border or def_btn_border
+        btn_primary_text = btn_primary_text or def_btn_text
 
         hdr = header_text or f"{icon_badge} {title}"
 
@@ -161,7 +173,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color=ui_theme.TEXT_ON_ACCENT,
+                text_color=btn_primary_text,
+                border_color=btn_primary_border,
+                border_width=1,
                 width=120,
                 height=34,
                 command=on_yes,
@@ -190,7 +204,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color=ui_theme.TEXT_ON_ACCENT,
+                text_color=btn_primary_text,
+                border_color=btn_primary_border,
+                border_width=1,
                 width=120,
                 height=34,
                 command=on_ok,
@@ -301,6 +317,8 @@ def ask_yes_no(
     icon_type: str = "warning",
     btn_primary_color: Optional[ui_theme.ColorToken] = None,
     btn_primary_hover: Optional[ui_theme.ColorToken] = None,
+    btn_primary_border: Optional[ui_theme.ColorToken] = None,
+    btn_primary_text: Optional[ui_theme.ColorToken] = None,
     **kwargs,
 ) -> bool:
     """確認モーダル (14pt太字見出し / 13pt本文 / Yu Gothic UI)"""
@@ -320,6 +338,8 @@ def ask_yes_no(
         header_text=header_text,
         btn_primary_color=btn_primary_color,
         btn_primary_hover=btn_primary_hover,
+        btn_primary_border=btn_primary_border,
+        btn_primary_text=btn_primary_text,
     )
     return dlg.result
 

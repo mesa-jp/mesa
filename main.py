@@ -575,6 +575,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self._last_volume_level = 0.0
         self._last_status_level = "normal"
         self._last_status_custom_color = None
+        self._theme_widgets_ready = False
+        self._suppress_auto_theme_refresh = False
 
         # Tkinter 標準フォントを Meiryo UI に設定
         for font_name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
@@ -607,6 +609,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self.refresh_records_list()
         self.update_header()
         self._update_main_mic_display()
+        self._theme_widgets_ready = True
 
         # 起動時 app_settings.json 異常検知と利用者警告
         self._check_and_notify_app_settings_anomaly_on_startup()
@@ -1177,8 +1180,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 no_text="今回は再発行しない",
                 parent=self,
                 icon_type="warning",
-                btn_primary_color=ui_theme.ACCENT_DANGER_ALT,
-                btn_primary_hover=ui_theme.ACCENT_DANGER_HOVER,
+                btn_primary_color=ui_theme.BTN_DANGER_BG,
+                btn_primary_hover=ui_theme.BTN_DANGER_HOVER,
+                btn_primary_border=ui_theme.BTN_DANGER_BORDER,
+                btn_primary_text=ui_theme.BTN_DANGER_TEXT,
             )
             if confirmed:
                 reissue_status, reissued_key = self.vault_manager.reissue_vault_keys(config_dir)
@@ -1299,8 +1304,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 no_text="今回は再発行しない",
                 parent=self,
                 icon_type="warning",
-                btn_primary_color=ui_theme.ACCENT_DANGER_ALT,
-                btn_primary_hover=ui_theme.ACCENT_DANGER_HOVER,
+                btn_primary_color=ui_theme.BTN_DANGER_BG,
+                btn_primary_hover=ui_theme.BTN_DANGER_HOVER,
+                btn_primary_border=ui_theme.BTN_DANGER_BORDER,
+                btn_primary_text=ui_theme.BTN_DANGER_TEXT,
             )
             if confirmed:
                 reissue_status, reissued_key = self.vault_manager.reissue_vault_keys(config_dir)
@@ -2093,10 +2100,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="選択した音声を送信",
             height=48,
-            fg_color=ui_theme.ACCENT_PRIMARY,
-            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
+            fg_color=ui_theme.BTN_PRIMARY_BG,
+            hover_color=ui_theme.BTN_PRIMARY_HOVER,
+            text_color=ui_theme.BTN_PRIMARY_TEXT,
+            border_color=ui_theme.BTN_PRIMARY_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -2109,10 +2116,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="⏹️ 送信を中止する",
             height=48,
-            fg_color=ui_theme.ACCENT_DANGER,
-            hover_color=ui_theme.ACCENT_DANGER_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_DANGER_BORDER,
+            fg_color=ui_theme.BTN_DANGER_BG,
+            hover_color=ui_theme.BTN_DANGER_HOVER,
+            text_color=ui_theme.BTN_DANGER_TEXT,
+            border_color=ui_theme.BTN_DANGER_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -2233,10 +2240,10 @@ class MeSAPrototypeApp(ctk.CTk):
             action_row,
             text="📋 クリップボードへコピー",
             height=44,
-            fg_color=ui_theme.ACCENT_SUCCESS,
-            hover_color=ui_theme.ACCENT_SUCCESS_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_SUCCESS_HOVER,
+            fg_color=ui_theme.BTN_SUCCESS_BG,
+            hover_color=ui_theme.BTN_SUCCESS_HOVER,
+            text_color=ui_theme.BTN_SUCCESS_TEXT,
+            border_color=ui_theme.BTN_SUCCESS_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=13, weight="bold"),
@@ -2939,9 +2946,11 @@ class MeSAPrototypeApp(ctk.CTk):
             text="接続設定を確認する",
             width=140,
             height=36,
-            fg_color=ui_theme.ACCENT_BLUE_DARK,
-            hover_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
+            fg_color=ui_theme.BTN_PRIMARY_DARK_BG,
+            hover_color=ui_theme.BTN_PRIMARY_DARK_HOVER,
+            text_color=ui_theme.BTN_PRIMARY_TEXT,
+            border_color=ui_theme.BTN_PRIMARY_BORDER,
+            border_width=1,
             font=app_font(size=11, weight="bold"),
             command=on_check_settings,
         ).pack(side="left", padx=6)
@@ -2965,9 +2974,11 @@ class MeSAPrototypeApp(ctk.CTk):
             text="注意して録音を続ける",
             width=160,
             height=36,
-            fg_color=ui_theme.ACCENT_ORANGE,
-            hover_color=ui_theme.ACCENT_ORANGE_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
+            fg_color=ui_theme.BTN_ORANGE_BG,
+            hover_color=ui_theme.BTN_ORANGE_HOVER,
+            text_color=ui_theme.BTN_ORANGE_TEXT,
+            border_color=ui_theme.BTN_ORANGE_BORDER,
+            border_width=1,
             font=app_font(size=11, weight="bold"),
             command=on_proceed_anyway,
         ).pack(side="left", padx=6)
@@ -3671,10 +3682,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="破棄して続行",
             width=130,
             height=36,
-            fg_color=ui_theme.ACCENT_DANGER,
-            hover_color=ui_theme.ACCENT_DANGER_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_DANGER_HOVER,
+            fg_color=ui_theme.BTN_DANGER_BG,
+            hover_color=ui_theme.BTN_DANGER_HOVER,
+            text_color=ui_theme.BTN_DANGER_TEXT,
+            border_color=ui_theme.BTN_DANGER_BORDER,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -4461,9 +4472,26 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 pass
 
+    def _set_appearance_mode(self, mode_string: str):
+        """CustomTkinter の外観変更コールバック（OS テーマ動的変更時にも tk/ttk 要素を追従させる）。"""
+        super()._set_appearance_mode(mode_string)
+        if (
+            getattr(self, "_theme_widgets_ready", False)
+            and not getattr(self, "_is_closing", False)
+            and not getattr(self, "_suppress_auto_theme_refresh", False)
+        ):
+            try:
+                self._refresh_theme_widgets()
+            except Exception:
+                pass
+
     def apply_ui_appearance_mode(self, mode: Optional[str]) -> str:
         """外観モードを即時適用し、メイン画面・miniGUI・tk/ttk 要素を同期更新する。"""
-        normalized = ui_theme.apply_appearance_mode(mode)
+        self._suppress_auto_theme_refresh = True
+        try:
+            normalized = ui_theme.apply_appearance_mode(mode)
+        finally:
+            self._suppress_auto_theme_refresh = False
         self._current_appearance_mode = normalized
         self._refresh_theme_widgets()
         return normalized
@@ -5919,7 +5947,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self.clipboard_clear()
         self.clipboard_append(content)
         self.has_unsaved_soap = False
-        self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color=ui_theme.ACCENT_SUCCESS_HOVER)
+        self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color=ui_theme.BTN_SUCCESS_ACTIVE)
         self.set_status("クリップボードにカルテ下書きをコピーしました", level="success")
         old_after_id = getattr(self, "_copy_reset_after_id", None)
         if old_after_id:
@@ -5935,7 +5963,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
             try:
                 if self.winfo_exists() and hasattr(self, "btn_copy") and self.btn_copy.winfo_exists():
-                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color=ui_theme.ACCENT_SUCCESS)
+                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color=ui_theme.BTN_SUCCESS_BG)
             except Exception:
                 pass
 
@@ -6083,10 +6111,10 @@ class MeSAPrototypeApp(ctk.CTk):
             width=140,
             command=on_discard_and_exit,
             font=app_font(size=13, weight="bold"),
-            fg_color=ui_theme.ACCENT_DANGER,
-            hover_color=ui_theme.ACCENT_DANGER_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_DANGER_BORDER,
+            fg_color=ui_theme.BTN_DANGER_BG,
+            hover_color=ui_theme.BTN_DANGER_HOVER,
+            text_color=ui_theme.BTN_DANGER_TEXT,
+            border_color=ui_theme.BTN_DANGER_BORDER,
             border_width=1,
             corner_radius=4,
         )
@@ -6195,8 +6223,10 @@ class MeSAPrototypeApp(ctk.CTk):
                     yes_text="戻る（他ソフトを閉じて再試行）",
                     no_text="リスクを承諾して終了",
                     icon_type="warning",
-                    btn_primary_color=ui_theme.ACCENT_BLUE_DARK,
-                    btn_primary_hover=ui_theme.ACCENT_BLUE_DARK_HOVER,
+                    btn_primary_color=ui_theme.BTN_PRIMARY_DARK_BG,
+                    btn_primary_hover=ui_theme.BTN_PRIMARY_DARK_HOVER,
+                    btn_primary_border=ui_theme.BTN_PRIMARY_BORDER,
+                    btn_primary_text=ui_theme.BTN_PRIMARY_TEXT,
                 )
                 if cancel_and_return:
                     self.set_status(
@@ -6232,10 +6262,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="削除して終了",
             width=150,
             height=36,
-            fg_color=ui_theme.ACCENT_DANGER,
-            hover_color=ui_theme.ACCENT_DANGER_HOVER,
-            text_color=ui_theme.TEXT_ON_ACCENT,
-            border_color=ui_theme.ACCENT_DANGER_BORDER,
+            fg_color=ui_theme.BTN_DANGER_BG,
+            hover_color=ui_theme.BTN_DANGER_HOVER,
+            text_color=ui_theme.BTN_DANGER_TEXT,
+            border_color=ui_theme.BTN_DANGER_BORDER,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
