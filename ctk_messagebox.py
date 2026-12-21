@@ -9,6 +9,7 @@ import sys
 import tkinter.messagebox as native_messagebox
 from typing import Optional
 import customtkinter as ctk
+from app_paths import get_app_icon_path
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 HEADER_FONT_SIZE = 14
@@ -38,6 +39,8 @@ def _get_any_mock(func_name: str):
         "dict_dialog_ctk",
         "mic_dialog_ctk",
         "prompt_dialog_ctk",
+        "other_settings_dialog_ctk",
+        "terms_consent",
     ]
     for mod_name in target_modules:
         mod = sys.modules.get(mod_name)
@@ -75,6 +78,12 @@ class CTKMessageBox(ctk.CTkToplevel):
         self.title(title)
         self.resizable(False, False)
         self.configure(fg_color="#f8f9fa")
+        icon_path = get_app_icon_path()
+        if icon_path:
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
 
         # モーダル設定
         if parent:
@@ -190,19 +199,35 @@ class CTKMessageBox(ctk.CTkToplevel):
 
         # ジオメトリの自動計算と中央配置
         self.update_idletasks()
-        req_w = max(480, self.winfo_reqwidth() + 40)
-        req_h = max(210, self.winfo_reqheight() + 20)
+        try:
+            sw = max(480, int(self.winfo_screenwidth()))
+            sh = max(210, int(self.winfo_screenheight()))
+        except Exception:
+            sw, sh = 1920, 1080
+        max_w = max(480, sw - 40)
+        max_h = max(210, sh - 72)
+        req_w = min(max_w, max(480, self.winfo_reqwidth() + 40))
+        req_h = min(max_h, max(210, self.winfo_reqheight() + 20))
         self.geometry(f"{req_w}x{req_h}")
 
         if parent:
             try:
-                x = parent.winfo_x() + max(0, (parent.winfo_width() - req_w) // 2)
-                y = parent.winfo_y() + max(0, (parent.winfo_height() - req_h) // 2)
+                x = parent.winfo_rootx() + (parent.winfo_width() - req_w) // 2
+                y = parent.winfo_rooty() + (parent.winfo_height() - req_h) // 2
+                x = max(0, min(x, max(0, sw - req_w)))
+                y = max(0, min(y, max(0, sh - req_h)))
                 self.geometry(f"+{x}+{y}")
             except Exception:
                 pass
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -210,11 +235,19 @@ class CTKMessageBox(ctk.CTkToplevel):
                 pass
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
     def _on_window_delete(self):
         if self.dialog_type == "yes_no":

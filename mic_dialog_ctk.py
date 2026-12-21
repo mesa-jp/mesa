@@ -35,9 +35,10 @@ from config_manager import ConfigManager
 from audio_recorder import AudioRecorder, DeviceUnavailableError
 from app_paths import get_app_temp_dir, get_app_icon_path
 from typing import Optional, Set, Tuple, List
-from app_logger import setup_logger, get_safe_error_summary
+from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
+MAX_ERROR_DETAIL_LEN = 200
 
 
 def app_font(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
@@ -678,12 +679,27 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.combo_mic_var.set(matched_item["label"])
         self._update_mic_status_label()
 
+    def _is_alive(self) -> bool:
+        try:
+            return not getattr(self, "_is_closing", False) and bool(self.winfo_exists())
+        except Exception:
+            return False
+
+    def _cancel_timer(self, attr_name: str):
+        timer_id = getattr(self, attr_name, None)
+        if timer_id:
+            try:
+                self.after_cancel(timer_id)
+            except Exception:
+                pass
+            setattr(self, attr_name, None)
+
     def _schedule_device_poll(self):
-        if not getattr(self, "_is_closing", False):
+        if self._is_alive():
             self.device_poll_after_id = self.after(2500, self._on_device_poll_tick)
 
     def _on_device_poll_tick(self):
-        if getattr(self, "_is_closing", False):
+        if not self._is_alive():
             return
         if not self.is_test_recording and not self.is_playing:
             try:
@@ -864,6 +880,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "接続エラー",
                 f"選択されたマイク '{target_name}' は現在Windowsに認識されていません。\n"
                 "USB接続を確認するか、別のマイクを選択してください。",
+                parent=self,
             )
             return
 
@@ -871,8 +888,9 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.test_recorder.start_recording(device_name=target_name, hostapi_name=target_api, env="TEST")
         except Exception as e:
             self.logger.warning(f"Mic test start failed: {get_safe_error_summary(e)}")
-            messagebox.showerror("テスト録音エラー", f"マイクの初期化・開始に失敗しました:\n{e}")
-            self._record_test_result(target_name, target_api, "failed", str(e))
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("テスト録音エラー", f"マイクの初期化・開始に失敗しました:\n{safe_err}", parent=self)
+            self._record_test_result(target_name, target_api, "failed", safe_err)
             return
 
         self.is_test_recording = True
@@ -890,11 +908,11 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self._schedule_vu_tick()
 
     def _schedule_countdown_tick(self):
-        if self.is_test_recording:
+        if self.is_test_recording and self._is_alive():
             self.countdown_after_id = self.after(1000, self._on_countdown_tick)
 
     def _on_countdown_tick(self):
-        if not self.is_test_recording:
+        if not self._is_alive() or not self.is_test_recording:
             return
         self.test_countdown -= 1
         if self.test_countdown > 0:
@@ -904,10 +922,12 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self._finish_mic_test()
 
     def _schedule_vu_tick(self):
-        if self.is_test_recording:
+        if self.is_test_recording and self._is_alive():
             self.vu_after_id = self.after(50, self._on_vu_tick)
 
     def _on_vu_tick(self):
+        if not self._is_alive():
+            return
         if not self.is_test_recording:
             self.test_volume_bar.set(0.0)
             return
@@ -958,7 +978,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
     def play_test_audio(self):
         """テスト音声を再生"""
         if not self.test_audio_path or not os.path.exists(self.test_audio_path):
-            messagebox.showwarning("再生エラー", "テスト音声ファイルが見つかりません。\n再度テスト録音を行ってください。")
+            messagebox.showwarning("再生エラー", "テスト音声ファイルが見つかりません。\n再度テスト録音を行ってください。", parent=self)
             return
 
         try:
@@ -969,6 +989,9 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 audio_data = np.frombuffer(frames, dtype=np.int16)
                 if ch > 1:
                     audio_data = audio_data.reshape(-1, ch)
+
+            if sr <= 0 or len(audio_data) == 0:
+                raise ValueError("テスト音声データが不正または空です。")
 
             self.is_playing = True
             sd.play(audio_data, samplerate=sr)
@@ -981,11 +1004,14 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.playback_after_id = self.after(duration_ms, self._on_playback_finished)
         except Exception as e:
             self.logger.warning(f"Test audio playback failed: {get_safe_error_summary(e)}")
-            messagebox.showerror("再生エラー", f"テスト音声の再生に失敗しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("再生エラー", f"テスト音声の再生に失敗しました:\n{safe_err}", parent=self)
             self._on_playback_finished()
 
     def _on_playback_finished(self):
         self.is_playing = False
+        if not self._is_alive():
+            return
         has_audio = bool(self.test_audio_path and os.path.exists(self.test_audio_path))
         self.btn_play_test.configure(state="normal" if has_audio else "disabled")
         self.btn_stop_test.configure(state="disabled")
@@ -1057,13 +1083,16 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         if not mic_name:
             return
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        safe_detail = PrivacySanitizingFilter.sanitize_text(str(error_detail or "")).replace("\r", " ").replace("\n", " ").strip()
+        if len(safe_detail) > MAX_ERROR_DETAIL_LEN:
+            safe_detail = safe_detail[:MAX_ERROR_DETAIL_LEN] + "..."
 
         found = False
         for h in self.test_history:
             if h.get("name") == mic_name and h.get("hostapi") == host_api:
                 h["status"] = status
                 h["last_tested"] = now_str
-                h["error_detail"] = error_detail
+                h["error_detail"] = safe_detail
                 found = True
                 break
         if not found:
@@ -1072,7 +1101,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "hostapi": host_api,
                 "status": status,
                 "last_tested": now_str,
-                "error_detail": error_detail,
+                "error_detail": safe_detail,
             })
 
         # 対象アイテムの状態とラベルを更新
@@ -1145,6 +1174,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "設定エラー",
                 f"未接続のマイク '{target_name}' は通常録音用として設定できません。\n"
                 "接続されているマイクを選択してください。",
+                parent=self,
             )
             return
 
@@ -1156,6 +1186,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                         "失敗マイクの選択",
                         f"選択されているマイク '{target_name}' は、動作確認テストで「要確認・失敗」と記録されています。\n\n"
                         "本当にこのマイクを設定しますか？",
+                        parent=self,
                     ):
                         return
                     break
@@ -1218,11 +1249,40 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         if self._save_mic_settings_to_storage():
             messagebox.showinfo("保存完了", "マイク設定を保存しました。そのままテストを継続できます。", parent=self)
 
+    def _finalize_and_close(self):
+        """全タイマー停止・録音/再生中断・グラブ解放・一時ファイル削除を安全に実行して閉じる"""
+        self._is_closing = True
+        self._cancel_timer("device_poll_after_id")
+        self._cancel_timer("countdown_after_id")
+        self._cancel_timer("vu_after_id")
+        self._cancel_timer("playback_after_id")
+
+        if self.is_test_recording:
+            self.is_test_recording = False
+            try:
+                self.test_recorder.cancel_recording()
+            except Exception as e:
+                self.logger.warning(f"Failed to cancel test recording on close: {get_safe_error_summary(e)}")
+
+        if self.is_playing:
+            self.is_playing = False
+            try:
+                sd.stop()
+            except Exception:
+                pass
+
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+
+        self._cleanup_temp_files()
+        self.destroy()
+
     def save_and_close(self):
         if not self._save_mic_settings_to_storage():
             return
-        self._cleanup_temp_files()
-        self.destroy()
+        self._finalize_and_close()
 
     def cancel_and_close(self):
         self.on_close_requested()
@@ -1241,16 +1301,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.saved_mic = self.initial_saved_mic
             self.saved_api = self.initial_saved_api
 
-        self._is_closing = True
-        if self.device_poll_after_id:
-            try:
-                self.after_cancel(self.device_poll_after_id)
-            except Exception:
-                pass
-            self.device_poll_after_id = None
-        self.stop_test_audio()
-        self._cleanup_temp_files()
-        self.destroy()
+        self._finalize_and_close()
 
     def _cleanup_temp_files(self):
         """一時録音ファイルの安全かつ確実な削除"""

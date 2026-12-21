@@ -21,7 +21,7 @@ import ctk_messagebox as messagebox
 import customtkinter as ctk
 
 from config_manager import ConfigManager
-from app_logger import setup_logger
+from app_logger import setup_logger, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
 
@@ -73,9 +73,19 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         except Exception as e:
             # ログには辞書の内容や用語を出力しない
             self.logger.error("Failed to load dictionary settings: loading error")
+            try:
+                self.withdraw()
+            except Exception:
+                pass
+            try:
+                self.grab_release()
+            except Exception:
+                pass
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
             messagebox.showerror(
                 "読込エラー",
-                f"辞書設定ファイル (dictionary.json) の読み込みに失敗しました:\n{e}\n\n※既存のファイル内容は保護されています。",
+                f"辞書設定ファイル (dictionary.json) の読み込みに失敗しました:\n{safe_err}\n\n※既存のファイル内容は保護されています。",
+                parent=parent,
             )
             self.destroy()
             return
@@ -97,9 +107,13 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         """変更比較用の決定論的 JSON 文字列を生成"""
         clean_terms = []
         for t in terms:
+            if not isinstance(t, dict):
+                continue
+            raw_readings = t.get("readings", [])
+            readings_iter = raw_readings if isinstance(raw_readings, list) else [raw_readings]
             clean_terms.append({
                 "canonical": str(t.get("canonical", "")).strip(),
-                "readings": [str(r).strip() for r in t.get("readings", []) if str(r).strip()],
+                "readings": [str(r).strip() for r in readings_iter if str(r).strip()],
                 "category": str(t.get("category", "")).strip(),
             })
         state = {
@@ -588,7 +602,10 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         for item in self.tree_terms.get_children():
             self.tree_terms.delete(item)
 
+        valid_count = 0
         for idx, t in enumerate(self.terms):
+            if not isinstance(t, dict):
+                continue
             canon = str(t.get("canonical", "")).strip()
             raw_readings = t.get("readings", [])
             if isinstance(raw_readings, list):
@@ -598,8 +615,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             cat = str(t.get("category", "")).strip()
 
             self.tree_terms.insert("", "end", iid=str(idx), values=(canon, readings, cat))
+            valid_count += 1
 
-        self.lbl_terms_count.configure(text=f"登録件数: {len(self.terms)} 件")
+        self.lbl_terms_count.configure(text=f"登録件数: {valid_count} 件")
 
     def _on_tree_click(self, event):
         """一覧テーブルのクリック処理（再クリックでの選択解除・空白部分クリックでの新規入力モード復帰）"""
@@ -624,21 +642,20 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         except (ValueError, TypeError):
             return
         if 0 <= idx < len(self.terms):
-            self.selected_term_index = idx
             t = self.terms[idx]
+            if not isinstance(t, dict):
+                return
+            self.selected_term_index = idx
             self.entry_canonical.delete(0, "end")
             self.entry_canonical.insert(0, str(t.get("canonical", "")).strip())
 
             raw_readings = t.get("readings", [])
-            reading_str = ", ".join(raw_readings) if isinstance(raw_readings, list) else str(raw_readings)
+            reading_str = ", ".join(str(r) for r in raw_readings) if isinstance(raw_readings, list) else str(raw_readings)
             self.entry_readings.delete(0, "end")
             self.entry_readings.insert(0, reading_str.strip())
 
-            category = str(t.get("category", "薬品名")).strip()
-            if category in CATEGORIES:
-                self.combo_category.set(category)
-            else:
-                self.combo_category.set("その他")
+            category = str(t.get("category", "")).strip() or "その他"
+            self.combo_category.set(category)
 
             self.btn_add_or_update.configure(text="リストの選択行を更新")
             if bool(self.var_dict_enabled.get()):
@@ -679,7 +696,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             .strip()
         )
         if not canon:
-            messagebox.showwarning("入力エラー", "語句（正式名称）を入力してください。")
+            messagebox.showwarning("入力エラー", "語句（正式名称）を入力してください。", parent=self)
             return
 
         raw_readings = self.entry_readings.get().replace("\r", " ").replace("\n", " ")
@@ -704,6 +721,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         if self.selected_term_index < 0:
             existing_idx = None
             for idx, t in enumerate(self.terms):
+                if not isinstance(t, dict):
+                    continue
                 if str(t.get("canonical", "")).strip().lower() == canon.lower():
                     existing_idx = idx
                     break
@@ -711,6 +730,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
                 if messagebox.askyesno(
                     "重複確認",
                     f"用語「{canon}」は既に登録されています。\n既存の登録内容を上書き更新しますか？",
+                    parent=self,
                 ):
                     self.terms[existing_idx] = term_entry
                 else:
@@ -721,13 +741,13 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             # 既存項目の更新
             # 1. インデックスの境界チェック
             if not (isinstance(self.selected_term_index, int) and 0 <= self.selected_term_index < len(self.terms)):
-                messagebox.showerror("選択エラー", "選択中の用語が無効です。一覧から再選択してください。")
+                messagebox.showerror("選択エラー", "選択中の用語が無効です。一覧から再選択してください。", parent=self)
                 return
 
             # 2. 他項目との重複チェック（自身を除外）
             conflict_idx = None
             for idx, t in enumerate(self.terms):
-                if idx == self.selected_term_index:
+                if idx == self.selected_term_index or not isinstance(t, dict):
                     continue
                 if str(t.get("canonical", "")).strip().lower() == canon.lower():
                     conflict_idx = idx
@@ -741,6 +761,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
                     f"用語「{conflict_canon}」は既に別の項目として登録されています。\n"
                     "他の用語と同じ語句に変更することはできません。\n"
                     "名称を変更するか、既存項目の編集を行ってください。",
+                    parent=self,
                 )
                 return
 
@@ -753,12 +774,16 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
     def delete_selected_term(self):
         selected = self.tree_terms.selection()
         if not selected:
-            messagebox.showwarning("選択エラー", "削除する用語を一覧から選択してください。")
+            messagebox.showwarning("選択エラー", "削除する用語を一覧から選択してください。", parent=self)
             return
-        idx = int(selected[0])
+        try:
+            idx = int(selected[0])
+        except (ValueError, TypeError):
+            return
         if 0 <= idx < len(self.terms):
-            canon = str(self.terms[idx].get("canonical", "")).strip()
-            if messagebox.askyesno("削除確認", f"用語「{canon}」を辞書から削除しますか？"):
+            entry = self.terms[idx]
+            canon = str(entry.get("canonical", "")).strip() if isinstance(entry, dict) else ""
+            if messagebox.askyesno("削除確認", f"用語「{canon}」を辞書から削除しますか？", parent=self):
                 self.terms.pop(idx)
                 self._refresh_terms_table()
                 self.clear_form()
@@ -780,6 +805,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
 
         clean_terms = []
         for t in self.terms:
+            if not isinstance(t, dict):
+                continue
             canon = str(t.get("canonical", "")).replace("\r", " ").replace("\n", " ").strip()
             if not canon:
                 continue
@@ -818,16 +845,24 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         except Exception as e:
             # 用語内容はログに出力しない
             self.logger.error("Failed to save dictionary: save error")
-            messagebox.showerror("保存エラー", f"辞書設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"辞書設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
             return False
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
 
     def save_settings_in_place(self):
         if self._commit_settings_to_storage():
-            messagebox.showinfo("保存完了", "補助辞書の設定を保存しました。そのまま編集を継続できます。")
+            messagebox.showinfo("保存完了", "補助辞書の設定を保存しました。そのまま編集を継続できます。", parent=self)
 
     def save_and_close(self):
         if self._commit_settings_to_storage():
-            self.destroy()
+            self._close()
 
     def cancel_and_close(self):
         self.on_close_requested()
@@ -837,6 +872,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             if not messagebox.askyesno(
                 "変更の破棄確認",
                 "編集中の用語辞書の内容が保存されていません。\n変更を破棄して画面を閉じますか？",
+                parent=self,
             ):
                 return
-        self.destroy()
+        self._close()
