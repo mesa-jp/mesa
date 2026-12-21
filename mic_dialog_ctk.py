@@ -35,9 +35,11 @@ from config_manager import ConfigManager
 from audio_recorder import AudioRecorder, DeviceUnavailableError
 from app_paths import get_app_temp_dir, get_app_icon_path
 from typing import Optional, Set, Tuple, List
-from app_logger import setup_logger, get_safe_error_summary
+from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
+MAX_ERROR_DETAIL_LEN = 200
 
 
 def app_font(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
@@ -81,6 +83,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.title("🎤 マイク設定・動作テスト")
         self.geometry("620x365")
         self.resizable(False, False)
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # アプリアイコン (.ico) の設定
         icon_path = get_app_icon_path()
@@ -299,7 +302,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             container,
             text="使用するマイクを選択し、「5秒テスト録音開始」で音声入力が正常に行われるか確認してください。",
             font=app_font(size=13),
-            text_color="#455a64",
+            text_color=ui_theme.TEXT_SECONDARY,
             wraplength=560,
             justify="left",
             anchor="w",
@@ -314,7 +317,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             mic_select_frame,
             text="録音マイク:",
             font=app_font(size=13, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             width=76,
             anchor="w",
         ).pack(side="left", padx=(0, 6))
@@ -337,13 +340,13 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             variable=self.combo_mic_var,
             font=app_font(size=13),
             dropdown_font=app_font(size=13),
-            fg_color="#ffffff",
-            button_color="#cfd8dc",
-            button_hover_color="#b0bec5",
-            text_color="#212121",
-            dropdown_text_color="#212121",
-            dropdown_fg_color="#ffffff",
-            dropdown_hover_color="#eceff1",
+            fg_color=ui_theme.BG_INPUT,
+            button_color=ui_theme.BORDER_SOFT,
+            button_hover_color=ui_theme.ENV_UNSET_BANNER_BORDER,
+            text_color=ui_theme.TEXT_PRIMARY,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
+            dropdown_fg_color=ui_theme.BG_INPUT,
+            dropdown_hover_color=ui_theme.BG_HOVER_SOFT,
             command=self._on_mic_selection_changed,
             height=32,
         )
@@ -353,10 +356,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             mic_select_frame,
             text="再検出",
             font=app_font(size=12),
-            fg_color="#ffffff",
-            hover_color="#eceff1",
-            text_color="#37474f",
-            border_color="#cfd8dc",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.BG_HOVER_SOFT,
+            text_color=ui_theme.TEXT_SUBTITLE,
+            border_color=ui_theme.BORDER_SOFT,
             border_width=1,
             width=58,
             height=32,
@@ -374,8 +377,8 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             container,
             corner_radius=6,
             border_width=1,
-            border_color="#cfd8dc",
-            fg_color="#fafafa",
+            border_color=ui_theme.BORDER_SOFT,
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
         )
         self.test_box.pack(fill="x", expand=False, pady=(0, 8), padx=0)
 
@@ -390,7 +393,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             status_line,
             text="ステータス: ",
             font=app_font(size=14, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_mic_status_prefix.pack(side="left", padx=(0, 4))
@@ -401,6 +404,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             height=18,
             highlightthickness=0,
             bd=0,
+            bg=ui_theme.resolve_color(ui_theme.BG_SURFACE_SUBTLE),
         )
         self.box_status_canvas.pack(side="left", padx=(0, 6))
 
@@ -421,7 +425,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             vol_frame,
             text="マイク入力:",
             font=app_font(size=13),
-            text_color="#424242",
+            text_color=ui_theme.TEXT_LABEL_DIM,
             width=70,
             anchor="w",
         ).pack(side="left", padx=(0, 6))
@@ -429,9 +433,9 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.test_volume_bar = ctk.CTkProgressBar(
             vol_frame,
             height=16,
-            fg_color="#eceff1",
-            progress_color="#43a047",
-            border_color="#cfd8dc",
+            fg_color=ui_theme.BG_TRACK_MUTED,
+            progress_color=ui_theme.VOL_MIC_TEST,
+            border_color=ui_theme.BORDER_SOFT,
             border_width=1,
             corner_radius=3,
         )
@@ -446,10 +450,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             btn_row,
             text="● 5秒テスト録音開始",
             font=app_font(size=13, weight="bold"),
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             width=176,
             height=32,
@@ -462,10 +466,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             btn_row,
             text="▶ テスト音声を聴く",
             font=app_font(size=13),
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             width=176,
             height=32,
@@ -479,10 +483,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             btn_row,
             text="■ 停止",
             font=app_font(size=13),
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             width=176,
             height=32,
@@ -500,10 +504,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             verify_row,
             text="✔ 音声確認OK",
             font=app_font(size=12, weight="bold"),
-            fg_color="#ffffff",
-            hover_color="#e8f5e9",
-            text_color="#2e7d32",
-            border_color="#a5d6a7",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_GREEN_BG,
+            text_color=ui_theme.TINT_GREEN_TEXT,
+            border_color=ui_theme.TINT_GREEN_BORDER,
             border_width=1,
             width=268,
             height=32,
@@ -517,10 +521,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             verify_row,
             text="✖ 聞こえない",
             font=app_font(size=12),
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#ef9a9a",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             width=268,
             height=32,
@@ -538,10 +542,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             active_row,
             text="★ このマイクを録音で使用する",
             font=app_font(size=12, weight="bold"),
-            fg_color="#e3f2fd",
-            hover_color="#bbdefb",
-            text_color="#1565c0",
-            border_color="#90caf9",
+            fg_color=ui_theme.TINT_BLUE_BG,
+            hover_color=ui_theme.TINT_BLUE_HOVER,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.TINT_BLUE_BORDER,
             border_width=1,
             width=540,
             height=34,
@@ -558,9 +562,11 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             footer,
             text="💾 設定を保存",
             font=app_font(size=13, weight="bold"),
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_SAVE_GREEN_BG,
+            hover_color=ui_theme.BTN_SAVE_GREEN_HOVER,
+            text_color=ui_theme.BTN_SUCCESS_TEXT,
+            border_color=ui_theme.BTN_SUCCESS_BORDER,
+            border_width=1,
             height=34,
             corner_radius=4,
             command=self.save_settings_in_place,
@@ -571,9 +577,11 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             footer,
             text="設定を保存して閉じる",
             font=app_font(size=13, weight="bold"),
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_PRIMARY_BG,
+            hover_color=ui_theme.BTN_PRIMARY_HOVER,
+            text_color=ui_theme.BTN_PRIMARY_TEXT,
+            border_color=ui_theme.BTN_PRIMARY_BORDER,
+            border_width=1,
             height=34,
             corner_radius=4,
             command=self.save_and_close,
@@ -584,10 +592,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存せずに閉じる",
             font=app_font(size=13),
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -678,12 +686,27 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.combo_mic_var.set(matched_item["label"])
         self._update_mic_status_label()
 
+    def _is_alive(self) -> bool:
+        try:
+            return not getattr(self, "_is_closing", False) and bool(self.winfo_exists())
+        except Exception:
+            return False
+
+    def _cancel_timer(self, attr_name: str):
+        timer_id = getattr(self, attr_name, None)
+        if timer_id:
+            try:
+                self.after_cancel(timer_id)
+            except Exception:
+                pass
+            setattr(self, attr_name, None)
+
     def _schedule_device_poll(self):
-        if not getattr(self, "_is_closing", False):
+        if self._is_alive():
             self.device_poll_after_id = self.after(2500, self._on_device_poll_tick)
 
     def _on_device_poll_tick(self):
-        if getattr(self, "_is_closing", False):
+        if not self._is_alive():
             return
         if not self.is_test_recording and not self.is_playing:
             try:
@@ -710,11 +733,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         if not hasattr(self, "combo_mic") or not hasattr(self.combo_mic, "_dropdown_menu"):
             return
         menu = self.combo_mic._dropdown_menu
-        # ドロップダウンアイテム行の色 (白背景で視認性の高い配色)
-        c_green = "#00a854"   # 確認済み (緑)
-        c_yellow = "#b8860b"  # 未確認 (ゴールド/濃い黄色: 白背景でもクッキリ読める黄色)
-        c_red = "#f8312f"     # 失敗/要確認/未接続 (赤)
-        c_gray = "#757575"    # 既定/その他 (灰)
+        c_green = ui_theme.resolve_color(ui_theme.MIC_MENU_VERIFIED)
+        c_yellow = ui_theme.resolve_color(ui_theme.MIC_MENU_UNVERIFIED)
+        c_red = ui_theme.resolve_color(ui_theme.MIC_MENU_FAILED)
+        c_gray = ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)
 
         for idx, item in enumerate(self.device_items):
             status = item.get("status_key", "default")
@@ -744,13 +766,13 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
 
     def _update_mic_status_label(self):
         item = self._get_current_selected_item()
-        # 色定義 (メイン画面ヘッダーと同一抽出色)
-        c_green = "#00d26a"   # 動作確認済み (緑)
-        c_yellow = "#fcd53f"  # 未テスト (黄色)
-        c_red = "#f8312f"     # 失敗/要確認 (赤)
-        c_gray = "#bfbfbf"    # 既定 (灰)
+        # 色定義 (テーマ解決済み単色)
+        c_green = ui_theme.resolve_color(ui_theme.DOT_GREEN)
+        c_yellow = ui_theme.resolve_color(ui_theme.DOT_YELLOW)
+        c_red = ui_theme.resolve_color(ui_theme.DOT_RED)
+        c_gray = ui_theme.resolve_color(ui_theme.DOT_GRAY)
 
-        box_bg = "#fafafa"
+        box_bg = ui_theme.resolve_color(ui_theme.BG_SURFACE_SUBTLE)
 
         # 3段目ボタンの表示・状態更新 (録音マイク指定)
         is_default_active = (self.saved_mic is None)
@@ -760,10 +782,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 # 選択中の個別マイクが現在使用中の場合
                 self.btn_set_active.configure(
                     text="★ このマイクで録音中",
-                    fg_color="#e8f5e9",
-                    hover_color="#c8e6c9",
-                    text_color="#2e7d32",
-                    border_color="#a5d6a7",
+                    fg_color=ui_theme.TINT_GREEN_BG,
+                    hover_color=ui_theme.TINT_GREEN_HOVER,
+                    text_color=ui_theme.TINT_GREEN_TEXT,
+                    border_color=ui_theme.TINT_GREEN_BORDER,
                     border_width=1,
                     state="normal",
                 )
@@ -772,20 +794,20 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 if is_default_active:
                     self.btn_set_active.configure(
                         text="★ 既定のマイクで録音中",
-                        fg_color="#e8f5e9",
-                        hover_color="#c8e6c9",
-                        text_color="#2e7d32",
-                        border_color="#a5d6a7",
+                        fg_color=ui_theme.TINT_GREEN_BG,
+                        hover_color=ui_theme.TINT_GREEN_HOVER,
+                        text_color=ui_theme.TINT_GREEN_TEXT,
+                        border_color=ui_theme.TINT_GREEN_BORDER,
                         border_width=1,
                         state="normal",
                     )
                 else:
                     self.btn_set_active.configure(
                         text="★ 既定のマイクを録音に使用する",
-                        fg_color="#e3f2fd",
-                        hover_color="#bbdefb",
-                        text_color="#1565c0",
-                        border_color="#90caf9",
+                        fg_color=ui_theme.TINT_BLUE_BG,
+                        hover_color=ui_theme.TINT_BLUE_HOVER,
+                        text_color=ui_theme.TINT_BLUE_TEXT,
+                        border_color=ui_theme.TINT_BLUE_BORDER,
                         border_width=1,
                         state="normal",
                     )
@@ -793,10 +815,10 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 # 選択中のマイクが現在使用中ではない場合
                 self.btn_set_active.configure(
                     text="★ このマイクを録音で使用する",
-                    fg_color="#e3f2fd",
-                    hover_color="#bbdefb",
-                    text_color="#1565c0",
-                    border_color="#90caf9",
+                    fg_color=ui_theme.TINT_BLUE_BG,
+                    hover_color=ui_theme.TINT_BLUE_HOVER,
+                    text_color=ui_theme.TINT_BLUE_TEXT,
+                    border_color=ui_theme.TINT_BLUE_BORDER,
                     border_width=1,
                     state="normal",
                 )
@@ -805,7 +827,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self._draw_vector_circle(self.box_status_canvas, c_gray, box_bg)
             self.lbl_mic_status.configure(
                 text="既定のマイク (システム規定の設定に従います)",
-                text_color="#616161",
+                text_color=ui_theme.TEXT_HINT,
             )
             return
 
@@ -816,12 +838,12 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self._draw_vector_circle(self.box_status_canvas, c_red, box_bg)
             self.lbl_mic_status.configure(
                 text=f"接続エラー (未接続: 保存されたマイク '{name}' が検出されません)",
-                text_color="#c62828",
+                text_color=ui_theme.TEXT_ERROR,
             )
             return
 
         status_text = "未テスト (このマイクで録音確認を行ってください)"
-        status_color = "#b8860b"
+        status_color = ui_theme.TEXT_WARNING_AMBER
         circle_color = c_yellow
 
         for h in self.test_history:
@@ -829,13 +851,13 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 if h.get("status") == "verified":
                     t_str = h.get("last_tested", "")
                     status_text = f"動作確認済み ({t_str} テスト成功)"
-                    status_color = "#1b5e20"
+                    status_color = ui_theme.TEXT_SUCCESS
                     circle_color = c_green
                 elif h.get("status") == "failed":
                     t_str = h.get("last_tested", "")
                     detail = h.get("error_detail", "エラーのため失敗")
                     status_text = f"過去に失敗・要確認 ({t_str} {detail})"
-                    status_color = "#b71c1c"
+                    status_color = ui_theme.TEXT_ERROR_DEEP
                     circle_color = c_red
                 break
 
@@ -864,6 +886,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "接続エラー",
                 f"選択されたマイク '{target_name}' は現在Windowsに認識されていません。\n"
                 "USB接続を確認するか、別のマイクを選択してください。",
+                parent=self,
             )
             return
 
@@ -871,8 +894,9 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.test_recorder.start_recording(device_name=target_name, hostapi_name=target_api, env="TEST")
         except Exception as e:
             self.logger.warning(f"Mic test start failed: {get_safe_error_summary(e)}")
-            messagebox.showerror("テスト録音エラー", f"マイクの初期化・開始に失敗しました:\n{e}")
-            self._record_test_result(target_name, target_api, "failed", str(e))
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("テスト録音エラー", f"マイクの初期化・開始に失敗しました:\n{safe_err}", parent=self)
+            self._record_test_result(target_name, target_api, "failed", safe_err)
             return
 
         self.is_test_recording = True
@@ -890,11 +914,11 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self._schedule_vu_tick()
 
     def _schedule_countdown_tick(self):
-        if self.is_test_recording:
+        if self.is_test_recording and self._is_alive():
             self.countdown_after_id = self.after(1000, self._on_countdown_tick)
 
     def _on_countdown_tick(self):
-        if not self.is_test_recording:
+        if not self._is_alive() or not self.is_test_recording:
             return
         self.test_countdown -= 1
         if self.test_countdown > 0:
@@ -904,10 +928,12 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self._finish_mic_test()
 
     def _schedule_vu_tick(self):
-        if self.is_test_recording:
+        if self.is_test_recording and self._is_alive():
             self.vu_after_id = self.after(50, self._on_vu_tick)
 
     def _on_vu_tick(self):
+        if not self._is_alive():
+            return
         if not self.is_test_recording:
             self.test_volume_bar.set(0.0)
             return
@@ -958,7 +984,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
     def play_test_audio(self):
         """テスト音声を再生"""
         if not self.test_audio_path or not os.path.exists(self.test_audio_path):
-            messagebox.showwarning("再生エラー", "テスト音声ファイルが見つかりません。\n再度テスト録音を行ってください。")
+            messagebox.showwarning("再生エラー", "テスト音声ファイルが見つかりません。\n再度テスト録音を行ってください。", parent=self)
             return
 
         try:
@@ -969,6 +995,9 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 audio_data = np.frombuffer(frames, dtype=np.int16)
                 if ch > 1:
                     audio_data = audio_data.reshape(-1, ch)
+
+            if sr <= 0 or len(audio_data) == 0:
+                raise ValueError("テスト音声データが不正または空です。")
 
             self.is_playing = True
             sd.play(audio_data, samplerate=sr)
@@ -981,11 +1010,14 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.playback_after_id = self.after(duration_ms, self._on_playback_finished)
         except Exception as e:
             self.logger.warning(f"Test audio playback failed: {get_safe_error_summary(e)}")
-            messagebox.showerror("再生エラー", f"テスト音声の再生に失敗しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("再生エラー", f"テスト音声の再生に失敗しました:\n{safe_err}", parent=self)
             self._on_playback_finished()
 
     def _on_playback_finished(self):
         self.is_playing = False
+        if not self._is_alive():
+            return
         has_audio = bool(self.test_audio_path and os.path.exists(self.test_audio_path))
         self.btn_play_test.configure(state="normal" if has_audio else "disabled")
         self.btn_stop_test.configure(state="disabled")
@@ -1057,13 +1089,16 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         if not mic_name:
             return
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        safe_detail = PrivacySanitizingFilter.sanitize_text(str(error_detail or "")).replace("\r", " ").replace("\n", " ").strip()
+        if len(safe_detail) > MAX_ERROR_DETAIL_LEN:
+            safe_detail = safe_detail[:MAX_ERROR_DETAIL_LEN] + "..."
 
         found = False
         for h in self.test_history:
             if h.get("name") == mic_name and h.get("hostapi") == host_api:
                 h["status"] = status
                 h["last_tested"] = now_str
-                h["error_detail"] = error_detail
+                h["error_detail"] = safe_detail
                 found = True
                 break
         if not found:
@@ -1072,7 +1107,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "hostapi": host_api,
                 "status": status,
                 "last_tested": now_str,
-                "error_detail": error_detail,
+                "error_detail": safe_detail,
             })
 
         # 対象アイテムの状態とラベルを更新
@@ -1145,6 +1180,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 "設定エラー",
                 f"未接続のマイク '{target_name}' は通常録音用として設定できません。\n"
                 "接続されているマイクを選択してください。",
+                parent=self,
             )
             return
 
@@ -1156,6 +1192,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                         "失敗マイクの選択",
                         f"選択されているマイク '{target_name}' は、動作確認テストで「要確認・失敗」と記録されています。\n\n"
                         "本当にこのマイクを設定しますか？",
+                        parent=self,
                     ):
                         return
                     break
@@ -1218,11 +1255,40 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         if self._save_mic_settings_to_storage():
             messagebox.showinfo("保存完了", "マイク設定を保存しました。そのままテストを継続できます。", parent=self)
 
+    def _finalize_and_close(self):
+        """全タイマー停止・録音/再生中断・グラブ解放・一時ファイル削除を安全に実行して閉じる"""
+        self._is_closing = True
+        self._cancel_timer("device_poll_after_id")
+        self._cancel_timer("countdown_after_id")
+        self._cancel_timer("vu_after_id")
+        self._cancel_timer("playback_after_id")
+
+        if self.is_test_recording:
+            self.is_test_recording = False
+            try:
+                self.test_recorder.cancel_recording()
+            except Exception as e:
+                self.logger.warning(f"Failed to cancel test recording on close: {get_safe_error_summary(e)}")
+
+        if self.is_playing:
+            self.is_playing = False
+            try:
+                sd.stop()
+            except Exception:
+                pass
+
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+
+        self._cleanup_temp_files()
+        self.destroy()
+
     def save_and_close(self):
         if not self._save_mic_settings_to_storage():
             return
-        self._cleanup_temp_files()
-        self.destroy()
+        self._finalize_and_close()
 
     def cancel_and_close(self):
         self.on_close_requested()
@@ -1241,16 +1307,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.saved_mic = self.initial_saved_mic
             self.saved_api = self.initial_saved_api
 
-        self._is_closing = True
-        if self.device_poll_after_id:
-            try:
-                self.after_cancel(self.device_poll_after_id)
-            except Exception:
-                pass
-            self.device_poll_after_id = None
-        self.stop_test_audio()
-        self._cleanup_temp_files()
-        self.destroy()
+        self._finalize_and_close()
 
     def _cleanup_temp_files(self):
         """一時録音ファイルの安全かつ確実な削除"""

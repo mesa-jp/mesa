@@ -10,15 +10,15 @@ MeSA (Medical SOAP Assistant) - CustomTkinter プロンプト設定画面
 4. アプリケーション固定安全指示 (audio_processor.py) との完全な分離保護
 """
 
-import os
 import tkinter as tk
 import ctk_messagebox as messagebox
 import customtkinter as ctk
 
-from config_manager import ConfigManager
-from app_logger import setup_logger, get_safe_error_summary
+from config_manager import ConfigManager, AppSettingsStatus
+from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 
@@ -32,7 +32,7 @@ class PromptSettingsDialog(ctk.CTkToplevel):
         self.logger = setup_logger()
 
         self.title("📝 プロンプト設定")
-        self.geometry("640 x 480".replace(" ", ""))
+        self.geometry("640x480")
         self.minsize(580, 420)
 
         # アプリアイコン (.ico) の設定
@@ -47,12 +47,27 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             self.transient(parent)
         self.grab_set()
 
-        # 設定のロード
+        # 設定のロード (Fail-Closed: 指示文読込失敗時はデフォルト上書き防止のため安全に閉じる)
         try:
             self.initial_instructions = self.config_manager.load_soap_instructions()
         except Exception as e:
             self.logger.warning(f"Failed to load soap instructions: {get_safe_error_summary(e)}")
-            self.initial_instructions = ConfigManager.DEFAULT_SOAP_INSTRUCTIONS
+            try:
+                self.withdraw()
+            except Exception:
+                pass
+            try:
+                self.grab_release()
+            except Exception:
+                pass
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror(
+                "読込エラー",
+                f"プロンプト設定ファイル (soap_instructions.txt) の読み込みに失敗しました:\n{safe_err}\n\n※既存のファイル内容は保護されています。",
+                parent=parent,
+            )
+            self.destroy()
+            return
 
         try:
             self.app_settings = self.config_manager.load_app_settings()
@@ -60,6 +75,7 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             self.logger.warning(f"Failed to load app settings: {get_safe_error_summary(e)}")
             self.app_settings = {"include_consultation_time": True}
 
+        self.configure(fg_color=ui_theme.BG_WINDOW)
         self.initial_include_time = bool(self.app_settings.get("include_consultation_time", True))
 
         # UI構築
@@ -77,19 +93,19 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             container,
             text="AIへ音声と同時に渡すプロンプトを編集します。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#455a64",
+            text_color=ui_theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
         )
         lbl_info.pack(fill="x", pady=(0, 6))
 
-        # 2. テキスト編集エリア (白背景・ダークボーダー・等幅/Meiryoフォント)
+        # 2. テキスト編集エリア
         self.text_instructions = ctk.CTkTextbox(
             container,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
             wrap="word",
@@ -106,9 +122,9 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             text="診察時間を記録の先頭に自動挿入する (例: 09:15〜09:22 [診察時間: 約7分])",
             variable=self.var_include_time,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
-            fg_color="#1976d2",
-            hover_color="#1565c0",
+            text_color=ui_theme.TEXT_PRIMARY,
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
             corner_radius=4,
         )
         self.chk_include_time.pack(fill="x", pady=(0, 12))
@@ -125,9 +141,11 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             left_btn_frame,
             text="💾 設定を保存",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_SAVE_GREEN_BG,
+            hover_color=ui_theme.BTN_SAVE_GREEN_HOVER,
+            text_color=ui_theme.BTN_SUCCESS_TEXT,
+            border_color=ui_theme.BTN_SUCCESS_BORDER,
+            border_width=1,
             height=34,
             corner_radius=4,
             command=self.save_settings_in_place,
@@ -138,10 +156,10 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             left_btn_frame,
             text="↺ SOAP指示文を初期化",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#ef9a9a",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -154,9 +172,11 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存して閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_PRIMARY_BG,
+            hover_color=ui_theme.BTN_PRIMARY_HOVER,
+            text_color=ui_theme.BTN_PRIMARY_TEXT,
+            border_color=ui_theme.BTN_PRIMARY_BORDER,
+            border_width=1,
             height=34,
             corner_radius=4,
             command=self.save_and_close,
@@ -167,10 +187,10 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存せずに閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -189,15 +209,28 @@ class PromptSettingsDialog(ctk.CTkToplevel):
     def _commit_settings_to_storage(self) -> bool:
         current_text = self.text_instructions.get("1.0", "end-1c")
         current_chk = bool(self.var_include_time.get())
+        chk_changed = current_chk != getattr(self, "initial_include_time", None)
 
         try:
-            # 1. soap_instructions.txt の保存
+            # 1. 診察時間設定を変更する場合、部分保存を防ぐため事前に app_settings.json を検証
+            cur_settings = None
+            if chk_changed:
+                cur_settings, st, _ = self.config_manager.load_app_settings_with_status()
+                if st in (AppSettingsStatus.CORRUPT, AppSettingsStatus.IO_ERROR) or not self.config_manager.is_app_settings_save_permitted():
+                    messagebox.showerror(
+                        "保存エラー",
+                        "一般設定ファイル (app_settings.json) の読み込みまたは書き込みに問題があるため、保存を中止しました。\n既存のファイル内容は保護されています。",
+                        parent=self,
+                    )
+                    return False
+
+            # 2. soap_instructions.txt の保存
             self.config_manager.save_soap_instructions(current_text)
 
-            # 2. app_settings.json の include_consultation_time 保存
-            cur_settings = self.config_manager.load_app_settings()
-            cur_settings["include_consultation_time"] = current_chk
-            self.config_manager.save_app_settings(cur_settings)
+            # 3. app_settings.json の include_consultation_time 保存（変更時のみ）
+            if chk_changed and cur_settings is not None:
+                cur_settings["include_consultation_time"] = current_chk
+                self.config_manager.save_app_settings(cur_settings)
 
             self.initial_instructions = current_text
             self.initial_include_time = current_chk
@@ -210,22 +243,31 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             return True
         except Exception as e:
             self.logger.error(f"Failed to save prompt settings: {get_safe_error_summary(e)}")
-            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
             return False
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
 
     def save_settings_in_place(self):
         if self._commit_settings_to_storage():
-            messagebox.showinfo("保存完了", "プロンプト設定を保存しました。そのまま編集を継続できます。")
+            messagebox.showinfo("保存完了", "プロンプト設定を保存しました。そのまま編集を継続できます。", parent=self)
 
     def save_and_close(self):
         if self._commit_settings_to_storage():
-            self.destroy()
+            self._close()
 
     def reset_to_default(self):
         """SOAP生成指示を初期テンプレートに戻す"""
         if not messagebox.askyesno(
             "初期設定への復元確認",
             "SOAP生成指示文を初期状態に戻しますか？（診察時間の含める設定は変更されません）",
+            parent=self,
         ):
             return
 
@@ -240,6 +282,7 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             if not messagebox.askyesno(
                 "変更の破棄確認",
                 "編集中の内容が保存されていません。\n変更を破棄して画面を閉じますか？",
+                parent=self,
             ):
                 return
-        self.destroy()
+        self._close()

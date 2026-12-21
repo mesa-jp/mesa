@@ -398,6 +398,7 @@ class ConfigManager:
             self.save_dictionary(default_dict)
 
     VALID_MINIGUI_LAYOUTS = ("vertical", "horizontal")
+    VALID_APPEARANCE_MODES = ("system", "light", "dark")
 
     def _get_default_app_settings(self) -> dict:
         return {
@@ -410,6 +411,7 @@ class ConfigManager:
             "minigui_topmost": True,
             "minigui_layout": "vertical",
             "minigui_pos": None,
+            "appearance_mode": "system",
         }
 
     @classmethod
@@ -438,6 +440,11 @@ class ConfigManager:
             data["minigui_pos"] = cls._normalize_minigui_pos(data.get("minigui_pos"))
         else:
             data["minigui_pos"] = None
+        appearance = data.get("appearance_mode")
+        if isinstance(appearance, str) and appearance.strip().lower() in cls.VALID_APPEARANCE_MODES:
+            data["appearance_mode"] = appearance.strip().lower()
+        else:
+            data["appearance_mode"] = "system"
 
     def _quarantine_corrupt_app_settings(self, raw_bytes: bytes) -> str | None:
         """
@@ -642,8 +649,14 @@ class ConfigManager:
         self.save_app_settings(current)
 
     def get_ui_preferences(self) -> dict:
-        """Phase 2B のショートカット・miniGUI 設定を正規化済み dict で返却する。"""
+        """Phase 2B / Step 3 のショートカット・miniGUI・外観設定を正規化済み dict で返却する。"""
         current = self.load_app_settings()
+        raw_appearance = current.get("appearance_mode")
+        appearance_mode = (
+            raw_appearance.strip().lower()
+            if isinstance(raw_appearance, str) and raw_appearance.strip().lower() in self.VALID_APPEARANCE_MODES
+            else "system"
+        )
         return {
             "hotkey_record_enabled": bool(current.get("hotkey_record_enabled", True)),
             "hotkey_minigui_enabled": bool(current.get("hotkey_minigui_enabled", True)),
@@ -654,6 +667,7 @@ class ConfigManager:
                 else "vertical"
             ),
             "minigui_pos": self._normalize_minigui_pos(current.get("minigui_pos")),
+            "appearance_mode": appearance_mode,
         }
 
     def save_ui_preferences(
@@ -665,8 +679,9 @@ class ConfigManager:
         minigui_layout: Optional[str] = None,
         minigui_pos: Optional[dict] = None,
         update_minigui_pos: bool = False,
+        appearance_mode: Optional[str] = None,
     ) -> dict:
-        """指定された Phase 2B 設定項目のみを既存 app_settings へ安全にマージ保存する。"""
+        """指定された UI/外観設定項目のみを既存 app_settings へ安全にマージ保存する。"""
         current = self.load_app_settings()
         if hotkey_record_enabled is not None:
             current["hotkey_record_enabled"] = bool(hotkey_record_enabled)
@@ -680,6 +695,11 @@ class ConfigManager:
             current["minigui_layout"] = minigui_layout
         if update_minigui_pos:
             current["minigui_pos"] = self._normalize_minigui_pos(minigui_pos)
+        if appearance_mode is not None:
+            norm_mode = appearance_mode.strip().lower() if isinstance(appearance_mode, str) else ""
+            if norm_mode not in self.VALID_APPEARANCE_MODES:
+                raise ValueError(f"Unsupported appearance_mode: {appearance_mode}")
+            current["appearance_mode"] = norm_mode
         self.save_app_settings(current)
         return self.get_ui_preferences()
 

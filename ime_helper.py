@@ -113,11 +113,11 @@ def setup_ime_font(
                         # Windows GDI LOGFONTW:
                         # 負値のピクセル高さを渡すことで、文字の em-height (文字実寸高さ) と完全一致
                         lf.lfHeight = -abs(int(actual_size))
-                        lf.lfFaceName = actual_name
+                        lf.lfFaceName = str(actual_name)[:31]
                         lf.lfCharSet = 128  # SHIFTJIS_CHARSET (日本語文字セット)
-                        set_ok = bool(imm32.ImmSetCompositionFontW(himc, ctypes.byref(lf)))
+                        imm32.ImmSetCompositionFontW(himc, ctypes.byref(lf))
                     finally:
-                        rel_ok = bool(imm32.ImmReleaseContext(hwnd, himc))
+                        imm32.ImmReleaseContext(hwnd, himc)
             except Exception:
                 pass
 

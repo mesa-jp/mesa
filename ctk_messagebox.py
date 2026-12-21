@@ -9,6 +9,8 @@ import sys
 import tkinter.messagebox as native_messagebox
 from typing import Optional
 import customtkinter as ctk
+from app_paths import get_app_icon_path
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 HEADER_FONT_SIZE = 14
@@ -38,6 +40,8 @@ def _get_any_mock(func_name: str):
         "dict_dialog_ctk",
         "mic_dialog_ctk",
         "prompt_dialog_ctk",
+        "other_settings_dialog_ctk",
+        "terms_consent",
     ]
     for mod_name in target_modules:
         mod = sys.modules.get(mod_name)
@@ -63,8 +67,10 @@ class CTKMessageBox(ctk.CTkToplevel):
         no_text: str = "いいえ",
         ok_text: str = "OK",
         header_text: Optional[str] = None,
-        btn_primary_color: Optional[str] = None,
-        btn_primary_hover: Optional[str] = None,
+        btn_primary_color: Optional[ui_theme.ColorToken] = None,
+        btn_primary_hover: Optional[ui_theme.ColorToken] = None,
+        btn_primary_border: Optional[ui_theme.ColorToken] = None,
+        btn_primary_text: Optional[ui_theme.ColorToken] = None,
     ):
         super().__init__(parent)
         self.result = False if dialog_type == "yes_no" else True
@@ -74,7 +80,13 @@ class CTKMessageBox(ctk.CTkToplevel):
         # タイトルと外観設定
         self.title(title)
         self.resizable(False, False)
-        self.configure(fg_color="#f8f9fa")
+        self.configure(fg_color=ui_theme.BG_SURFACE_ALT)
+        icon_path = get_app_icon_path()
+        if icon_path:
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
 
         # モーダル設定
         if parent:
@@ -85,28 +97,38 @@ class CTKMessageBox(ctk.CTkToplevel):
 
         # アイコン・色・バッジの決定
         if icon_type == "error":
-            header_color = "#c62828"
+            header_color = ui_theme.TEXT_ERROR
             icon_badge = "❌"
-            def_btn_color = "#c62828"
-            def_btn_hover = "#b71c1c"
+            def_btn_color = ui_theme.BTN_DANGER_BG
+            def_btn_hover = ui_theme.BTN_DANGER_HOVER
+            def_btn_border = ui_theme.BTN_DANGER_BORDER
+            def_btn_text = ui_theme.BTN_DANGER_TEXT
         elif icon_type == "warning":
-            header_color = "#d97706"
+            header_color = ui_theme.TEXT_WARNING
             icon_badge = "⚠️"
-            def_btn_color = "#d97706"
-            def_btn_hover = "#b45309"
+            def_btn_color = ui_theme.BTN_WARNING_BG
+            def_btn_hover = ui_theme.BTN_WARNING_HOVER
+            def_btn_border = ui_theme.BTN_WARNING_BORDER
+            def_btn_text = ui_theme.BTN_WARNING_TEXT
         elif icon_type == "question":
-            header_color = "#1565c0"
+            header_color = ui_theme.TEXT_INFO
             icon_badge = "❓"
-            def_btn_color = "#1565c0"
-            def_btn_hover = "#0d47a1"
+            def_btn_color = ui_theme.BTN_PRIMARY_DARK_BG
+            def_btn_hover = ui_theme.BTN_PRIMARY_DARK_HOVER
+            def_btn_border = ui_theme.BTN_PRIMARY_BORDER
+            def_btn_text = ui_theme.BTN_PRIMARY_TEXT
         else:
-            header_color = "#1b5e20"
+            header_color = ui_theme.TEXT_SUCCESS
             icon_badge = "ℹ️"
-            def_btn_color = "#1b5e20"
-            def_btn_hover = "#144817"
+            def_btn_color = ui_theme.BTN_SUCCESS_BG
+            def_btn_hover = ui_theme.BTN_SUCCESS_HOVER
+            def_btn_border = ui_theme.BTN_SUCCESS_BORDER
+            def_btn_text = ui_theme.BTN_SUCCESS_TEXT
 
         btn_primary_color = btn_primary_color or def_btn_color
         btn_primary_hover = btn_primary_hover or def_btn_hover
+        btn_primary_border = btn_primary_border or def_btn_border
+        btn_primary_text = btn_primary_text or def_btn_text
 
         hdr = header_text or f"{icon_badge} {title}"
 
@@ -125,7 +147,7 @@ class CTKMessageBox(ctk.CTkToplevel):
             self,
             text=message,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=BODY_FONT_SIZE, weight="normal"),
-            text_color="#1f2937",
+            text_color=ui_theme.TEXT_HEADING,
             justify="center" if len(message) < 80 else "left",
             wraplength=520,
         ).pack(padx=24, pady=(0, 16))
@@ -151,7 +173,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color="#ffffff",
+                text_color=btn_primary_text,
+                border_color=btn_primary_border,
+                border_width=1,
                 width=120,
                 height=34,
                 command=on_yes,
@@ -161,9 +185,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 btn_frame,
                 text=no_text,
                 font=btn_font,
-                fg_color="#e5e7eb",
-                hover_color="#d1d5db",
-                text_color="#374151",
+                fg_color=ui_theme.BG_HOVER_NEUTRAL,
+                hover_color=ui_theme.BORDER_DEFAULT,
+                text_color=ui_theme.TEXT_SUBTITLE,
                 width=120,
                 height=34,
                 command=on_no,
@@ -180,7 +204,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color="#ffffff",
+                text_color=btn_primary_text,
+                border_color=btn_primary_border,
+                border_width=1,
                 width=120,
                 height=34,
                 command=on_ok,
@@ -190,19 +216,35 @@ class CTKMessageBox(ctk.CTkToplevel):
 
         # ジオメトリの自動計算と中央配置
         self.update_idletasks()
-        req_w = max(480, self.winfo_reqwidth() + 40)
-        req_h = max(210, self.winfo_reqheight() + 20)
+        try:
+            sw = max(480, int(self.winfo_screenwidth()))
+            sh = max(210, int(self.winfo_screenheight()))
+        except Exception:
+            sw, sh = 1920, 1080
+        max_w = max(480, sw - 40)
+        max_h = max(210, sh - 72)
+        req_w = min(max_w, max(480, self.winfo_reqwidth() + 40))
+        req_h = min(max_h, max(210, self.winfo_reqheight() + 20))
         self.geometry(f"{req_w}x{req_h}")
 
         if parent:
             try:
-                x = parent.winfo_x() + max(0, (parent.winfo_width() - req_w) // 2)
-                y = parent.winfo_y() + max(0, (parent.winfo_height() - req_h) // 2)
+                x = parent.winfo_rootx() + (parent.winfo_width() - req_w) // 2
+                y = parent.winfo_rooty() + (parent.winfo_height() - req_h) // 2
+                x = max(0, min(x, max(0, sw - req_w)))
+                y = max(0, min(y, max(0, sh - req_h)))
                 self.geometry(f"+{x}+{y}")
             except Exception:
                 pass
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -210,11 +252,19 @@ class CTKMessageBox(ctk.CTkToplevel):
                 pass
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
     def _on_window_delete(self):
         if self.dialog_type == "yes_no":
@@ -265,8 +315,10 @@ def ask_yes_no(
     no_text: str = "いいえ",
     header_text: Optional[str] = None,
     icon_type: str = "warning",
-    btn_primary_color: Optional[str] = None,
-    btn_primary_hover: Optional[str] = None,
+    btn_primary_color: Optional[ui_theme.ColorToken] = None,
+    btn_primary_hover: Optional[ui_theme.ColorToken] = None,
+    btn_primary_border: Optional[ui_theme.ColorToken] = None,
+    btn_primary_text: Optional[ui_theme.ColorToken] = None,
     **kwargs,
 ) -> bool:
     """確認モーダル (14pt太字見出し / 13pt本文 / Yu Gothic UI)"""
@@ -286,6 +338,8 @@ def ask_yes_no(
         header_text=header_text,
         btn_primary_color=btn_primary_color,
         btn_primary_hover=btn_primary_hover,
+        btn_primary_border=btn_primary_border,
+        btn_primary_text=btn_primary_text,
     )
     return dlg.result
 

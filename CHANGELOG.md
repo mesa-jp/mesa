@@ -2,6 +2,25 @@
 
 ---
 
+## [v2.4.0-beta.1] - 2026-12-22 (Open Beta)
+
+### ダークモード・外観テーマ対応（`ui_theme.py` 新設）
+- **外観モード 3 択（システム連動／ライト／ダーク）**：「⚙ その他設定」に **「外観テーマ」** カードを追加し、`システムに合わせる（Windows 連動）`（既定）・`ライト`・`ダーク` を保存・即時切替できるようにしました。`app_settings.json` および API キー除外の設定エクスポート／インポート（`settings_transfer.py`）にも対応しています。
+- **色定義の集中管理と臨床安全コントラスト（`ui_theme.py`）**：メイン画面・各設定ダイアログ・利用規約同意画面・`miniGUI`・共通メッセージボックスの全 9 GUI モジュールからハードコード色を撤去し、`(light, dark)` セマンティックトークン＋標準 `tk`/`ttk` 解決ヘルパーおよび `clam` 統一スタイルへ集約しました。暗所でも誤認しにくい本番（深緑）／テスト（深アンバー）ヘッダー、ダーク時 `miniGUI` 録音中の暗赤バッジ、利用規約 `quote_warn` の暗赤コールアウト、初期理念テキストの明色スレート等、主要配色で **WCAG AA（≥ 4.5:1）** を確保しています。
+- **ダーク時ボタン視認性と操作ロックの統一**：ダークモード時の主ボタン（「選択した音声を送信」「クリップボードへコピー」「保存して閉じる」等）を眩しさを抑えた **「深色塗り＋明枠＋高コントラスト文字」** スタイルへ統一し、「🗑️ 削除」有効時の文字色も「● 録音開始」と同等の明度（`#fecaca`）へ揃えました。また送信中・録音中・再生中などで `state="disabled"` になった全ボタン（メイン画面・`miniGUI`）を統一の無彩色グレー＋細枠へ切り替え、押下可否を一目で識別できるようにしました。
+- **OS テーマ動的追従と安全性**：Windows の外観切替（および「ダーク → システム連動」切替）を `AppearanceModeTracker.init_appearance_mode()` 同期と `_set_appearance_mode()` フックで即時反映し、`miniGUI` 単体動作時の追従・終了中／未生成時（`tk._default_root is None`）ガードも備えました。
+
+### 残存 GUI・メイン画面のハードニング＆実運用改善
+- **補助・ダイアログ・メイン画面の安全精査（Step 1〜2）**：`ctk_messagebox.py`、`ime_helper.py`、`mic_dialog_ctk.py`、`dict_dialog_ctk.py`、`prompt_dialog_ctk.py`、`profile_dialog_ctk.py`、`main.py` のモーダル `grab_set()` 復帰・タイマー破棄保護・Fail-Closed 読込エラー制御・本番バイナリでの `MESA_TEST_MODE` 遮断・Keyring 旧スロット清掃・テスト実行時の対象プロファイル ID 追跡・例外メッセージサニタイズを実施し、アプリ本体全ファイルのハードニングを完了しました。
+- **Windows グローバルホットキー専用スレッド化（`hotkey_manager.py`）**：`MeSAHotkeyThread`（`PeekMessageW(..., PM_NOREMOVE)` によるキュー作成同期＋`GetMessageW` 専用ループ＋`PostThreadMessageW` コマンド連携）へ移行し、Tkinter 内部メッセージループとの競合による `Ctrl+Alt+R` / `Ctrl+Alt+M` の不発・取りこぼしを解消しました。
+- **強制終了復旧音声の安全な確定署名・送信対応（`main.py`）**：起動時リカバリ（`RECOVERED_PROD` / `RECOVERED_TEST`）を医師の承認前に勝手に確定署名しない安全設計を維持しつつ、医師が送信を承認した後に `.meta` の HMAC 署名・環境一致・`lifecycle_st == RECOVERED` を厳格検証して通過した場合のみ `SafeWaveWriter.sign_existing_wav_file()` で確定署名し、一覧表示を即時更新したうえで送信できるようにしました。
+
+### 互換性・テスト
+- **`profiles.dat` v2 および利用規約（第17版）・データ保護仕様書（第20版）は変更なし**（`v2.3.1-beta.1` から再同意・設定移行なしでそのまま利用できます。新規 pip 依存ライブラリもゼロ）。
+- 新規ダークモード回帰テスト（`tests/test_step3_dark_mode.py`）を含め、**全 55 モジュール / 804 テスト** で回帰確認を実施（`tools/check_secrets.py` 異常なし）。
+
+---
+
 ## [v2.3.1-beta.1] - 2026-12-21 (Open Beta)
 
 ### セキュリティ・安全性・信頼性の包括ハードニング（第1弾〜第6弾）

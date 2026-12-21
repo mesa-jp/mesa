@@ -42,7 +42,6 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 import ctk_messagebox as messagebox
-import tkinter.font as tkfont
 import customtkinter as ctk
 import keyring
 
@@ -59,6 +58,7 @@ from ai_client import (
 )
 from app_paths import get_keyring_service_name, get_app_icon_path
 from ime_helper import setup_ime_font
+import ui_theme
 from app_logger import PrivacySanitizingFilter, setup_logger
 from config_manager import (
     DEFAULT_TEST_MODEL,
@@ -164,12 +164,15 @@ def validate_gcloud_executable(path: str | None) -> bool:
         if os.path.basename(path).lower() != "gcloud.cmd":
             return False
         # バージョン確認: 生出力・生エラー文字列はキャプチャして破棄 (ログ保存・表示禁止)
-        proc = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
+        run_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "timeout": 5,
+            "check": False,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run([path, "--version"], **run_kwargs)
         return proc.returncode == 0
     except Exception:
         return False
@@ -221,6 +224,7 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
         self.title("Google Cloud CLI 未検出")
         self.geometry("500x200")
         self.resizable(False, False)
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         if parent:
             try:
@@ -238,7 +242,7 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
                  "未インストール、またはPATHが設定されていない可能性があります。\n"
                  "インストール後にMeSAを再起動してください。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=460,
         ).pack(anchor="w", pady=(0, 10))
@@ -252,10 +256,10 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
             text="インストール手順を開く",
             width=160,
             height=32,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#1565c0",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
@@ -267,18 +271,27 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
             text="キャンセル",
             width=90,
             height=32,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
             command=self._on_cancel,
         ).pack(side="right")
 
-        # モーダル制御 (テスト実行時は待機をスキップ)
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        # モーダル制御 (テスト実行時は待機をスキップ、本番バイナリでは常に強制)
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -294,11 +307,19 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
@@ -313,7 +334,8 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
         super().__init__(valid_parent)
         self.result = "CANCEL"
         self.status = status
-        self.error_detail = error_detail
+        safe_detail = PrivacySanitizingFilter.sanitize_text(str(error_detail or ""))
+        self.error_detail = safe_detail
         self.backup_path = backup_path
 
         if valid_parent:
@@ -330,15 +352,15 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             self.geometry("570x370")
 
         self.resizable(False, False)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # コンテンツフレーム
-        content_frame = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=6, border_color="#e0e0e0", border_width=1)
+        content_frame = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=6, border_color=ui_theme.BORDER_SUBTLE, border_width=1)
         content_frame.pack(fill="both", expand=True, padx=16, pady=(16, 12))
 
         # アイコン・タイトルヘッダ
         header_text = "【プロファイル設定ファイル破損検知】" if status == "corrupt" else "【DPAPI復号エラー — 実行環境をご確認ください】"
-        header_color = "#d32f2f" if status == "corrupt" else "#e65100"
+        header_color = ui_theme.TEXT_ERROR if status == "corrupt" else ui_theme.REC_BTN_UNAVAILABLE_TEXT
 
         ctk.CTkLabel(
             content_frame,
@@ -353,7 +375,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             bname = os.path.basename(backup_path) if backup_path else "（退避ファイル未作成）"
             msg = (
                 "接続設定ファイル (profiles.dat) が破損しているため、正常に読み込めませんでした。\n"
-                f"詳細: {error_detail or 'ファイル構文不正'}\n\n"
+                f"詳細: {safe_detail or 'ファイル構文不正'}\n\n"
                 "原本データを保全するため、以下のバックアップファイルを作成・維持しています:\n"
                 f"  {bname}\n\n"
                 "新しいプロファイル設定を作成することで、MeSAの設定を再構築できます。\n"
@@ -363,7 +385,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             bname = os.path.basename(backup_path) if backup_path else "（退避ファイル未作成）"
             msg = (
                 "接続設定ファイル (profiles.dat) の復号に失敗しました。\n"
-                f"詳細: {error_detail or 'DPAPI復号処理失敗'}\n\n"
+                f"詳細: {safe_detail or 'DPAPI復号処理失敗'}\n\n"
                 "【重要 — ファイル自体の破損とは限りません】\n"
                 "本エラーは、異なるWindowsユーザーアカウントでの実行や、Windows資格情報環境の\n"
                 "変更によって発生することがあります。元のWindowsユーザー環境に戻すことで、\n"
@@ -377,7 +399,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             content_frame,
             text=msg,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=510,
             anchor="w",
@@ -393,10 +415,10 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="閉じる",
                 width=100,
                 height=32,
-                fg_color="#f5f5f5",
-                hover_color="#e0e0e0",
-                text_color="#424242",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED,
+                hover_color=ui_theme.BG_HOVER_LIGHT,
+                text_color=ui_theme.TEXT_LABEL_DIM,
+                border_color=ui_theme.BORDER_MUTED,
                 border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -408,9 +430,11 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="プロファイル設定を新規作成する",
                 width=220,
                 height=32,
-                fg_color="#1976d2",
-                hover_color="#1565c0",
-                text_color="#ffffff",
+                fg_color=ui_theme.BTN_PRIMARY_BG,
+                hover_color=ui_theme.BTN_PRIMARY_HOVER,
+                text_color=ui_theme.BTN_PRIMARY_TEXT,
+                border_color=ui_theme.BTN_PRIMARY_BORDER,
+                border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
                 command=self._on_recreate,
@@ -422,9 +446,11 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="操作を中止する (推奨)",
                 width=180,
                 height=32,
-                fg_color="#1976d2",
-                hover_color="#1565c0",
-                text_color="#ffffff",
+                fg_color=ui_theme.BTN_PRIMARY_BG,
+                hover_color=ui_theme.BTN_PRIMARY_HOVER,
+                text_color=ui_theme.BTN_PRIMARY_TEXT,
+                border_color=ui_theme.BTN_PRIMARY_BORDER,
+                border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
                 command=self._on_cancel,
@@ -435,17 +461,26 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="理解した上で新規作成へ進む",
                 width=200,
                 height=32,
-                fg_color="#f5f5f5",
-                hover_color="#ffebee",
-                text_color="#d32f2f",
-                border_color="#d32f2f",
+                fg_color=ui_theme.BG_DISABLED,
+                hover_color=ui_theme.TINT_RED_HOVER,
+                text_color=ui_theme.TINT_RED_TEXT,
+                border_color=ui_theme.TINT_RED_BORDER,
                 border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
                 command=self._on_recreate,
             ).pack(side="right")
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -461,11 +496,19 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
@@ -488,16 +531,16 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
         self.title("プロファイル設定の新規作成（最終確認）")
         self.geometry("520x340")
         self.resizable(False, False)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
-        content_frame = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=6, border_color="#e0e0e0", border_width=1)
+        content_frame = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=6, border_color=ui_theme.BORDER_SUBTLE, border_width=1)
         content_frame.pack(fill="both", expand=True, padx=16, pady=(16, 12))
 
         ctk.CTkLabel(
             content_frame,
             text="⚠️ プロファイル設定の新規作成の確認",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
-            text_color="#d32f2f",
+            text_color=ui_theme.TEXT_ERROR,
             anchor="w",
         ).pack(fill="x", padx=16, pady=(12, 6))
 
@@ -516,7 +559,7 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             content_frame,
             text=confirm_msg,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=460,
             anchor="w",
@@ -530,10 +573,10 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             text="キャンセル",
             width=100,
             height=32,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -545,15 +588,26 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             text="新規作成を実行する",
             width=160,
             height=32,
-            fg_color="#d32f2f",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_DANGER_BG,
+            hover_color=ui_theme.BTN_DANGER_HOVER,
+            text_color=ui_theme.BTN_DANGER_TEXT,
+            border_color=ui_theme.BTN_DANGER_BORDER,
+            border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
             command=self._on_confirm,
         ).pack(side="right")
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -569,11 +623,19 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileSettingsDialog(ctk.CTkToplevel):
@@ -588,7 +650,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.title("🌐 AI接続プロファイル設定")
         self.geometry("820x580")
         self.minsize(760, 520)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # アプリアイコン (.ico) の設定
         icon_path = get_app_icon_path()
@@ -598,14 +660,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             except Exception:
                 pass
 
-        # モーダル設定
+        # モーダル設定 (復旧ダイアログ表示時の背後白ウィンドウ防止のためロード完了まで非表示)
         self.transient(parent)
-        self.grab_set()
+        try:
+            self.withdraw()
+        except Exception:
+            pass
 
         # プロファイルデータの読み込みと復旧チェック
         if not self._load_profiles_with_recovery():
-            self.withdraw()
-            self.grab_release()
+            try:
+                self.grab_release()
+            except Exception:
+                pass
             self.destroy()
             if hasattr(self.parent, "status_label"):
                 try:
@@ -616,6 +683,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     pass
             return
 
+        try:
+            self.deiconify()
+        except Exception:
+            pass
+        self.grab_set()
+
         if not self.profiles:
             self._create_default_profile_list()
 
@@ -623,7 +696,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.initial_profiles_json = json.dumps(self.profiles, sort_keys=True)
         self.pending_api_keys = {}  # credential_ref -> new_plain_key
         self.pending_delete_credentials = set()  # credential_refs to delete on commit
+        self._is_closing = False
         self._is_testing = False
+        self._active_test_id = None
+        self._active_test_profile_id = None
         self._is_adc_running = False
         self.test_queue = queue.Queue()
         self.test_after_id = None
@@ -656,7 +732,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     )
                 except Exception:
                     pass
-            if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+            if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
                 self.after(100, _show_recreated_notice)
 
     def _load_profiles_with_recovery(self) -> bool:
@@ -760,16 +836,17 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     pass
                 return True
             except Exception as exc:
+                safe_exc = PrivacySanitizingFilter.sanitize_text(str(exc))
                 messagebox.showerror(
                     "新規作成エラー",
-                    f"プロファイル設定の新規作成に失敗しました:\n{exc}\n\n※原本ファイルおよび退避ファイルは保全されています。",
+                    f"プロファイル設定の新規作成に失敗しました:\n{safe_exc}\n\n※原本ファイルおよび退避ファイルは保全されています。",
                     parent=self.parent or self,
                 )
                 return False
 
         if status == "io_error":
             # IO_ERROR: ファイルアクセス・権限障害 (新規作成禁止)
-            err = details.get("error", "I/Oエラー")
+            err = PrivacySanitizingFilter.sanitize_text(str(details.get("error", "I/Oエラー")))
             msg = (
                 "【ファイルアクセスエラー】\n\n"
                 "接続設定ファイル (profiles.dat) へのアクセスに失敗しました。\n\n"
@@ -787,7 +864,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             return False
 
         if status == "region_violation":
-            err = details.get("message") or details.get("error") or "本番環境で国内（東京/大阪）以外のリージョンが指定されています。"
+            err = PrivacySanitizingFilter.sanitize_text(
+                str(details.get("message") or details.get("error") or "本番環境で国内（東京/大阪）以外のリージョンが指定されています。")
+            )
             ans = messagebox.askyesno(
                 "設定ファイル異常",
                 f"接続設定ファイル (profiles.dat) に異常または破損が検知されたため読み込めません。\n\n"
@@ -862,8 +941,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # ------------------------------------------------------------------
         left_container = ctk.CTkFrame(
             main_frame,
-            fg_color="#ffffff",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
@@ -875,22 +954,22 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             left_container,
             text="接続プロファイル一覧",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#424242",
+            text_color=ui_theme.TEXT_LABEL_DIM,
             anchor="w",
         )
         lbl_list_title.grid(row=0, column=0, padx=8, pady=(6, 4), sticky="w")
 
-        list_scroll_frame = tk.Frame(left_container, bg="#ffffff")
+        list_scroll_frame = tk.Frame(left_container, bg=ui_theme.resolve_color(ui_theme.BG_INPUT))
         list_scroll_frame.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 4))
 
         self.list_scrollbar = ttk.Scrollbar(list_scroll_frame, orient="vertical")
         self.profile_listbox = tk.Listbox(
             list_scroll_frame,
             font=(DEFAULT_JP_FONT, 10),
-            selectbackground="#e3f2fd",
-            selectforeground="#0d47a1",
-            background="#ffffff",
-            foreground="#212121",
+            selectbackground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_BG),
+            selectforeground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_FG),
+            background=ui_theme.resolve_color(ui_theme.BG_INPUT),
+            foreground=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY),
             activestyle="none",
             relief="flat",
             bd=0,
@@ -906,8 +985,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 左ペイン下部: 疎通確認済みモデルの簡潔な参照メモ (model_catalog.json から読込)
         verified_note_frame = ctk.CTkFrame(
             left_container,
-            fg_color="#f5f7fa",
-            border_color="#d0d7de",
+            fg_color=ui_theme.BG_SURFACE_ALT,
+            border_color=ui_theme.BORDER_DEFAULT,
             border_width=1,
             corner_radius=4,
         )
@@ -918,7 +997,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             verified_note_frame,
             text=get_verified_models_note(),
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#263238",
+            text_color=ui_theme.TEXT_BODY,
             justify="left",
             anchor="w",
             wraplength=248,
@@ -930,8 +1009,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # ------------------------------------------------------------------
         self.form_container = ctk.CTkFrame(
             main_frame,
-            fg_color="#fafafa",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
@@ -947,16 +1026,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロファイル名:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.edit_name = ctk.CTkEntry(
             self.form_container,
             height=30,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_name.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
@@ -969,7 +1048,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="環境種別:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.combo_env = ctk.CTkOptionMenu(
@@ -978,12 +1057,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             values=[ENV_LABEL_TEST, ENV_LABEL_PROD],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_env_changed,
         )
         self.combo_env.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -994,7 +1073,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロバイダー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_provider_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1013,12 +1092,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             ],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_provider_changed,
         )
         self.combo_provider.grid(row=0, column=0, sticky="ew")
@@ -1027,7 +1106,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.provider_frame,
             text="Vertex AI (本番固定)",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         )
         self.lbl_provider_fixed.grid_remove()
@@ -1038,7 +1117,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="モデル:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.edit_model = EditableModelComboBox(
@@ -1048,13 +1127,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             command=self._on_model_combo_selected,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
             state="normal",
         )
@@ -1068,7 +1147,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="リージョン:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_region_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1082,13 +1161,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             ],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.combo_region.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
@@ -1100,14 +1179,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="認証方式 (自動):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.lbl_auth_type = ctk.CTkLabel(
             self.form_container,
             text="APIキー認証",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         )
         self.lbl_auth_type.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="w")
@@ -1118,7 +1197,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="ADC認証操作:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_adc_action_title.grid(row=r, column=0, padx=(12, 6), pady=4, sticky="w")
@@ -1131,10 +1210,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="ADC認証を開始",
             width=120,
             height=28,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#1565c0",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
@@ -1147,10 +1226,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="ADC認証を解除",
             width=120,
             height=28,
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#e57373",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -1167,7 +1246,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロジェクトID:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_project_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1182,9 +1261,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="GCPプロジェクトID (例: my-gcp-project-123)",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_project.grid(row=0, column=0, padx=(0, 6), sticky="ew")
@@ -1196,10 +1275,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="表示",
             width=50,
             height=28,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=2,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -1213,7 +1292,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1224,9 +1303,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="APIキーを入力してください",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1239,7 +1318,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="AmiVoice APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_stt_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1250,9 +1329,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="AmiVoice APIキー (APPKEY) を入力してください",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_stt_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1267,7 +1346,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="Bedrock APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_llm_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1278,9 +1357,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="Amazon Bedrock APIキー（短期12時間 / 長期 共通）",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_llm_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1295,7 +1374,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="話者分離 (無料):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_diarize_title.grid(row=r, column=0, padx=(12, 6), pady=4, sticky="w")
@@ -1308,7 +1387,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             onvalue=True,
             offvalue=False,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_diarize_changed,
         )
         self.chk_diarize.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="w")
@@ -1323,8 +1402,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 右ペイン下部: 認証ステータス ＆ 接続テスト (位置固定・外枠との余白調和)
         self.right_bottom_frame = ctk.CTkFrame(
             self.form_container,
-            fg_color="#f5f5f5",
-            border_color="#cfd8dc",
+            fg_color=ui_theme.BG_DISABLED,
+            border_color=ui_theme.BORDER_SOFT,
             border_width=1,
             corner_radius=4,
         )
@@ -1339,14 +1418,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.status_container,
             text="認証ステータス:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         ).pack(side="left", padx=(0, 6))
 
         self.api_status_canvas = tk.Canvas(
             self.status_container,
             width=18,
             height=18,
-            bg="#f5f5f5",
+            bg=ui_theme.resolve_color(ui_theme.BG_DISABLED),
             highlightthickness=0,
             bd=0,
         )
@@ -1356,7 +1435,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.status_container,
             text="未設定",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#757575",
+            text_color=ui_theme.TEXT_MUTED,
             anchor="w",
         )
         self.lbl_api_status.pack(side="left")
@@ -1370,10 +1449,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="接続テスト",
             width=130,
             height=32,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#0d47a1",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1393,10 +1472,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="＋ 新規追加",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1408,10 +1487,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="📋 複製",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1423,10 +1502,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="🗑️ 削除",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1438,10 +1517,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="★ この接続先を使用する",
             height=36,
-            fg_color="#e3f2fd",
-            hover_color="#bbdefb",
-            text_color="#0d47a1",
-            border_color="#1976d2",
+            fg_color=ui_theme.TINT_BLUE_BG,
+            hover_color=ui_theme.TINT_BLUE_HOVER,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=2,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1462,9 +1541,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="💾 設定を保存",
             height=36,
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_SAVE_GREEN_BG,
+            hover_color=ui_theme.BTN_SAVE_GREEN_HOVER,
+            text_color=ui_theme.BTN_SUCCESS_TEXT,
+            border_color=ui_theme.BTN_SUCCESS_BORDER,
+            border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
             command=self.save_settings_in_place,
@@ -1475,10 +1556,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="保存せずに閉じる",
             height=36,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
@@ -1490,9 +1571,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="保存して閉じる",
             height=36,
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.BTN_PRIMARY_BG,
+            hover_color=ui_theme.BTN_PRIMARY_HOVER,
+            text_color=ui_theme.BTN_PRIMARY_TEXT,
+            border_color=ui_theme.BTN_PRIMARY_BORDER,
+            border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
             command=self.save_and_close,
@@ -1513,12 +1596,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 return self.current_profile_index
         return None
 
-    def _draw_api_status_dot(self, color: str):
+    def _draw_api_status_dot(self, color: ui_theme.ColorToken):
         """14px ベクター円ステータスインジケーターの描画 (18x18 Canvas)"""
+        resolved = ui_theme.resolve_color(color)
+        self.api_status_canvas.configure(bg=ui_theme.resolve_color(ui_theme.BG_DISABLED))
         self.api_status_canvas.delete("all")
         self.api_status_canvas.create_oval(
             2, 2, 16, 16,
-            fill=color,
+            fill=resolved,
             outline="",
             width=0,
         )
@@ -1532,18 +1617,18 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         if p.get("is_active"):
             self.btn_activate.configure(
                 text="★ この接続先を使用中",
-                fg_color="#e8f5e9",
-                hover_color="#c8e6c9",
-                text_color="#2e7d32",
-                border_color="#81c784",
+                fg_color=ui_theme.TINT_GREEN_BG,
+                hover_color=ui_theme.TINT_GREEN_HOVER,
+                text_color=ui_theme.TINT_GREEN_TEXT,
+                border_color=ui_theme.TINT_GREEN_BORDER,
             )
         else:
             self.btn_activate.configure(
                 text="★ この接続先を使用する",
-                fg_color="#e3f2fd",
-                hover_color="#bbdefb",
-                text_color="#0d47a1",
-                border_color="#1976d2",
+                fg_color=ui_theme.TINT_BLUE_BG,
+                hover_color=ui_theme.TINT_BLUE_HOVER,
+                text_color=ui_theme.TINT_BLUE_TEXT,
+                border_color=ui_theme.ACCENT_PRIMARY,
             )
 
     def _resolve_provider_from_choice(self, choice: str, env: str, fallback_provider: str = "") -> str:
@@ -1634,24 +1719,24 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         if prov == "google_ai_studio":
             if not has_key:
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
         elif prov == "vertex_ai":
             proj = p.get("project_id", "").strip()
             if not proj:
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
         elif prov == "amivoice_bedrock":
             has_stt, has_llm = self._has_dual_keys(ref)
             if not (has_stt and has_llm):
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
 
         if status == "verified":
             if p.get("model_match_status") == "mismatch":
-                return "#8e24aa"  # 別モデル動作中: 紫色
-            return "#1b5e20"  # 成功済み: 深緑
+                return ui_theme.resolve_color(ui_theme.STATUS_MISMATCH)  # 別モデル動作中: 紫色
+            return ui_theme.resolve_color(ui_theme.LIST_PROD_VERIFIED)  # 成功済み: 深緑
         elif status == "failed":
-            return "#c62828"  # 失敗: 赤色
+            return ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)  # 失敗: 赤色
         else:
-            return "#b26a00"  # 未検証: 濃い琥珀/黄
+            return ui_theme.resolve_color(ui_theme.LIST_TEST_AMBER)  # 未検証: 濃い琥珀/黄
 
     def _on_name_text_changed(self, event=None):
         """プロファイル名編集時に左ペイン一覧の表示をリアルタイム同期"""
@@ -1704,7 +1789,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.combo_region.set(REGION_LABEL_BEDROCK_TOKYO)
             self.lbl_auth_type.configure(
                 text="2鍵 APIキー認証（AmiVoice nolog + Bedrock Bearer）",
-                text_color="#1b5e20",
+                text_color=ui_theme.TEXT_SUCCESS,
             )
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid_remove()
@@ -1719,7 +1804,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         elif prov == "google_ai_studio":
             self.lbl_region_title.grid_remove()
             self.combo_region.grid_remove()
-            self.lbl_auth_type.configure(text="APIキー認証", text_color="#1565c0")
+            self.lbl_auth_type.configure(text="APIキー認証", text_color=ui_theme.TEXT_INFO)
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid_remove()
                 self.adc_action_frame.grid_remove()
@@ -1751,7 +1836,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 )
                 if reset_region or "ap-northeast-1" in str(self.combo_region.get()):
                     self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
-            self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color="#2e7d32")
+            self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color=ui_theme.TEXT_SUCCESS_MID)
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid()
                 self.adc_action_frame.grid()
@@ -2009,6 +2094,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         text = self.edit_apikey.get().strip()
 
         if text:
+            PrivacySanitizingFilter.register_secret(text)
             self.pending_api_keys[ref] = text
             p["api_verification_status"] = "unverified"
             if "last_latency" in p:
@@ -2019,7 +2105,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             saved_key = None
             if ref:
                 try:
-                    saved_key = keyring.get_password(get_keyring_service_name(), ref)
+                    saved_key = ProfileCredentialStore(keyring_module=keyring).get_account_secret(ref)
                 except Exception:
                     pass
             if not saved_key:
@@ -2129,64 +2215,64 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 if not has_llm:
                     missing_parts.append("Bedrock")
                 missing_str = "・".join(missing_parts)
-                self._draw_api_status_dot("#9e9e9e")
+                self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
                 self.lbl_api_status.configure(
                     text=f"未設定 ({missing_str} のAPIキーを入力してください)",
-                    text_color="#757575",
+                    text_color=ui_theme.TEXT_MUTED,
                 )
             elif status == "verified":
-                self._draw_api_status_dot("#2e7d32")
+                self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                 self.lbl_api_status.configure(
                     text=f"接続テスト成功 (AmiVoice + Bedrock 国内ZDR{latency_str})",
-                    text_color="#2e7d32",
+                    text_color=ui_theme.TEXT_SUCCESS_MID,
                 )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
                     text="接続テスト失敗 (APIキー期限切れ・権限または設定エラー)",
-                    text_color="#c62828",
+                    text_color=ui_theme.TEXT_ERROR,
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
                     text="未検証 (「接続テスト」を行ってください)",
-                    text_color="#f57f17",
+                    text_color=ui_theme.TEXT_STATUS_UNVERIFIED,
                 )
             return
         if prov == "vertex_ai":
             proj = self.edit_project.get().strip() or p.get("project_id", "").strip()
             if not proj:
-                self._draw_api_status_dot("#9e9e9e")
+                self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
                 self.lbl_api_status.configure(
-                    text="未設定 (プロジェクトIDを入力してください)", text_color="#757575"
+                    text="未設定 (プロジェクトIDを入力してください)", text_color=ui_theme.TEXT_MUTED
                 )
             elif status == "verified":
                 if match_status == "mismatch" and actual_model:
-                    self._draw_api_status_dot("#8e24aa")
+                    self._draw_api_status_dot(ui_theme.STATUS_MISMATCH)
                     self.lbl_api_status.configure(
                         text=f"接続成功 (別モデルで自動処理: {actual_model}{latency_str})",
-                        text_color="#8e24aa",
+                        text_color=ui_theme.STATUS_MISMATCH,
                     )
                 elif match_status == "unconfirmed":
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
                         text=f"接続テスト成功 (ADC認証 / 実処理モデル未確認{latency_str})",
-                        text_color="#2e7d32",
+                        text_color=ui_theme.TEXT_SUCCESS_MID,
                     )
                 else:
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
-                        text=f"接続テスト成功 (ADC認証{latency_str})", text_color="#2e7d32"
+                        text=f"接続テスト成功 (ADC認証{latency_str})", text_color=ui_theme.TEXT_SUCCESS_MID
                     )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
-                    text="接続テスト失敗 (認証または設定エラー)", text_color="#c62828"
+                    text="接続テスト失敗 (認証または設定エラー)", text_color=ui_theme.TEXT_ERROR
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
-                    text="未検証 (「接続テスト」を行ってください)", text_color="#f57f17"
+                    text="未検証 (「接続テスト」を行ってください)", text_color=ui_theme.TEXT_STATUS_UNVERIFIED
                 )
             return
 
@@ -2203,40 +2289,40 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     has_key = False
 
         if not has_key:
-            self._draw_api_status_dot("#9e9e9e")
+            self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
             self.lbl_api_status.configure(
-                text="未設定 (APIキーを入力してください)", text_color="#757575"
+                text="未設定 (APIキーを入力してください)", text_color=ui_theme.TEXT_MUTED
             )
             self.edit_apikey.configure(placeholder_text="APIキーを入力してください")
         else:
             self.edit_apikey.configure(placeholder_text="[登録済] 変更時のみ入力")
             if status == "verified":
                 if match_status == "mismatch" and actual_model:
-                    self._draw_api_status_dot("#8e24aa")
+                    self._draw_api_status_dot(ui_theme.STATUS_MISMATCH)
                     self.lbl_api_status.configure(
                         text=f"接続成功 (別モデルで自動処理: {actual_model}{latency_str})",
-                        text_color="#8e24aa",
+                        text_color=ui_theme.STATUS_MISMATCH,
                     )
                 elif match_status == "unconfirmed":
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
                         text=f"接続テスト成功 (APIキー認証 / 実処理モデル未確認{latency_str})",
-                        text_color="#2e7d32",
+                        text_color=ui_theme.TEXT_SUCCESS_MID,
                     )
                 else:
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
-                        text=f"接続テスト成功 (APIキー認証{latency_str})", text_color="#2e7d32"
+                        text=f"接続テスト成功 (APIキー認証{latency_str})", text_color=ui_theme.TEXT_SUCCESS_MID
                     )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
-                    text="接続テスト失敗 (キーが無効または通信エラー)", text_color="#c62828"
+                    text="接続テスト失敗 (キーが無効または通信エラー)", text_color=ui_theme.TEXT_ERROR
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
-                    text="未検証 (「接続テスト」を行ってください)", text_color="#f57f17"
+                    text="未検証 (「接続テスト」を行ってください)", text_color=ui_theme.TEXT_STATUS_UNVERIFIED
                 )
 
     def _refresh_profile_list(self, selected_row=None, reload_form: bool = True):
@@ -2284,7 +2370,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if getattr(self, "edit_llm_apikey", None):
                 self.edit_llm_apikey.delete(0, "end")
             if hasattr(self, "lbl_api_status") and self.lbl_api_status:
-                self.lbl_api_status.configure(text="プロファイルなし", text_color="#757575")
+                self.lbl_api_status.configure(text="プロファイルなし", text_color=ui_theme.TEXT_MUTED)
 
             for btn_attr in ("btn_activate", "btn_delete", "btn_clone", "btn_conn_test"):
                 btn = getattr(self, btn_attr, None)
@@ -2579,7 +2665,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("プロファイル未選択", "複製するプロファイルを選択してください。")
+            messagebox.showwarning("プロファイル未選択", "複製するプロファイルを選択してください。", parent=self)
             return
         source = self.profiles[idx]
         new_id = uuid.uuid4().hex[:8]
@@ -2629,7 +2715,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
     def delete_profile(self):
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("削除対象未選択", "削除するプロファイルを選択してください。")
+            messagebox.showwarning("削除対象未選択", "削除するプロファイルを選択してください。", parent=self)
             return
         p = self.profiles[idx]
         name = p.get("name", "")
@@ -2637,12 +2723,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         if not messagebox.askyesno(
             "削除確認",
             f"プロファイル「{name}」を削除しますか？\n（設定保存時に資格情報も破棄されます）",
+            parent=self,
         ):
             return
 
         was_active = bool(p.get("is_active"))
         ref = p.get("credential_ref")
-        was_two_stage = is_two_stage_profile(p)
         self.profiles.pop(idx)
 
         # アクティブプロファイル削除時の挙動: 残存プロファイルを自動アクティブ化せず、全プロファイルを非アクティブにする
@@ -2651,17 +2737,15 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 rem_p["is_active"] = False
 
         # 資格情報安全保護: 他のプロファイルが同じ credential_ref を参照していないか確認
+        # プロバイダー切替直後の削除でも残留しないよう PRIMARY / STT / LLM 全スロットを削除キューへ投入
         remaining_refs = {other_p.get("credential_ref") for other_p in self.profiles if other_p.get("credential_ref")}
         if ref and ref not in remaining_refs:
-            if was_two_stage:
-                for slot in (CredentialSlot.STT, CredentialSlot.LLM):
-                    acct = ProfileCredentialStore.account_name(ref, slot)
-                    self.pending_delete_credentials.add(acct)
-                    self.pending_api_keys.pop(acct, None)
-            else:
-                self.pending_delete_credentials.add(ref)
-                if ref in self.pending_api_keys:
-                    del self.pending_api_keys[ref]
+            self.pending_delete_credentials.add(ref)
+            self.pending_api_keys.pop(ref, None)
+            for slot in (CredentialSlot.STT, CredentialSlot.LLM):
+                acct = ProfileCredentialStore.account_name(ref, slot)
+                self.pending_delete_credentials.add(acct)
+                self.pending_api_keys.pop(acct, None)
 
         new_idx = min(idx, len(self.profiles) - 1) if self.profiles else None
         self._refresh_profile_list(selected_row=new_idx)
@@ -2670,7 +2754,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("接続先未選択", "使用する接続先プロファイルを選択してください。")
+            messagebox.showwarning("接続先未選択", "使用する接続先プロファイルを選択してください。", parent=self)
             return
         for i, p in enumerate(self.profiles):
             p["is_active"] = (i == idx)
@@ -3028,25 +3112,45 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         try:
             saved_profiles = None
+            loader_failed = False
             if hasattr(cfg, "load_profiles_with_status"):
                 try:
                     res = cfg.load_profiles_with_status()
-                    if isinstance(res, tuple) and len(res) >= 2 and isinstance(res[0], list):
-                        p_status = res[1]
-                        if p_status == "normal" or (hasattr(cfg, "is_profiles_save_permitted") and cfg.is_profiles_save_permitted()):
-                            saved_profiles = copy.deepcopy(res[0])
+                    if isinstance(res, tuple) and len(res) >= 2:
+                        p_data, p_status = res[0], res[1]
+                        if isinstance(p_data, list) and (
+                            p_status in ("ok", "legacy_valid", "normal")
+                            or (
+                                hasattr(cfg, "is_profiles_save_permitted")
+                                and cfg.is_profiles_save_permitted()
+                            )
+                        ):
+                            saved_profiles = copy.deepcopy(p_data)
+                        else:
+                            loader_failed = True
                 except Exception:
+                    loader_failed = True
                     saved_profiles = None
 
-            if saved_profiles is None and hasattr(cfg, "load_profiles"):
+            if not loader_failed and saved_profiles is None and hasattr(cfg, "load_profiles"):
                 try:
                     res = cfg.load_profiles()
                     if isinstance(res, list):
                         saved_profiles = copy.deepcopy(res)
                 except Exception:
+                    loader_failed = True
                     saved_profiles = None
 
-            # モック環境等で load_profiles が未定義・空の場合のフォールバック
+            # 読込メソッドが存在して失敗／不正ステータスを返した場合は Fail-Closed で保存中止 (ISSUE-A04 保護)
+            if loader_failed:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.warning(
+                        "[ISSUE-A04 Fail-Closed] ディスク上の profiles.dat 再読込に失敗したため、ADC認証状態の限定保存を中止しました"
+                    )
+                return False
+
+            # 未構成モック環境（読込メソッド未定義または未設定のモック戻り値）のみフォールバック
             if saved_profiles is None:
                 saved_profiles = copy.deepcopy(self.profiles)
 
@@ -3120,6 +3224,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         return None, "CANCEL"
 
+    def _is_widget_alive(self) -> bool:
+        if getattr(self, "_is_closing", False):
+            return False
+        if not hasattr(self, "tk"):
+            return True
+        try:
+            return bool(self.winfo_exists())
+        except Exception:
+            return False
+
     def _run_adc_command_async(
         self,
         cmd_args: list[str],
@@ -3144,10 +3258,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             except Exception:
                 exit_code = -1
 
+            if not self._is_widget_alive():
+                return
             try:
                 self.after(0, self._on_adc_command_completed, action, exit_code, target_profile_id)
-            except Exception:
-                self._on_adc_command_completed(action, exit_code, target_profile_id)
+            except Exception as sched_err:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.warning(
+                        f"ADCコマンド完了コールバックのスケジュールをスキップしました (dialog closed/unavailable): {type(sched_err).__name__}"
+                    )
 
         th = threading.Thread(target=worker, daemon=True)
         th.start()
@@ -3169,6 +3289,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
     def _on_adc_command_completed(self, action: str, exit_code: int, target_profile_id: str | None = None):
         """ADCコマンド完了コールバック (UIスレッド)"""
         self._is_adc_running = False
+        if getattr(self, "_is_closing", False):
+            return
         self._set_adc_ui_state(running=False)
 
         # 対象プロファイルIDのフォールバック解決 (未指定時は現在インデックスから特定)
@@ -3377,9 +3499,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("テスト対象未選択", "テストするプロファイルを選択してください。")
+            messagebox.showwarning("テスト対象未選択", "テストするプロファイルを選択してください。", parent=self)
             return
         p = self.profiles[idx]
+        target_profile_id = p.get("id")
+        worker_profile = copy.deepcopy(p)
 
         prov = p.get("provider", "google_ai_studio")
         env = p.get("environment", "TEST")
@@ -3393,7 +3517,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             saved_key = None
             if not entered_key and ref:
                 try:
-                    saved_key = keyring.get_password(get_keyring_service_name(), ref)
+                    saved_key = ProfileCredentialStore(keyring_module=keyring).get_account_secret(ref)
                 except Exception:
                     pass
             test_key = entered_key or saved_key
@@ -3401,16 +3525,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 messagebox.showerror(
                     "接続テストエラー",
                     "APIキーが設定されていません。APIキーを入力してからテストしてください。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "unset"
                 self._update_status_display_for_current()
                 return
+            PrivacySanitizingFilter.register_secret(test_key)
 
         elif prov == "vertex_ai":
             if not p.get("project_id"):
                 messagebox.showerror(
                     "接続テストエラー",
                     "Vertex AI では GCPプロジェクトID の入力が必須です。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3448,6 +3575,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     "接続テストエラー",
                     f"{' および '.join(missing_labels)} が設定されていません。\n"
                     "両方のAPIキーを入力してから接続テストを実行してください。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "unset"
                 self._update_status_display_for_current()
@@ -3457,6 +3585,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 messagebox.showerror(
                     "接続テストエラー",
                     f"AmiVoice + Amazon Bedrock のリージョンは東京 (ap-northeast-1) 固定です。指定値: {p.get('region')}",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3467,6 +3596,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     "接続テストエラー",
                     "Amazon Bedrock のモデルは国内推論プロファイル（jp. で始まるモデルID）のみ許可されています。\n"
                     f"指定値: {p.get('model')}",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3479,17 +3609,18 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._is_testing = True
         self._test_start_time = time.perf_counter()
         self._active_test_id = uuid.uuid4().hex
+        self._active_test_profile_id = target_profile_id
         current_test_id = self._active_test_id
         self.btn_conn_test.configure(state="disabled", text="テスト中...")
-        self.lbl_api_status.configure(text="⏳ 接続テスト実行中...", text_color="#1565c0")
-        self._log_diagnostic_event("CONN_TEST_START", p)
+        self.lbl_api_status.configure(text="⏳ 接続テスト実行中...", text_color=ui_theme.TEXT_INFO)
+        self._log_diagnostic_event("CONN_TEST_START", worker_profile)
 
         def test_worker():
             result = None
             start_t = None
             try:
                 start_t = time.perf_counter()
-                test_profile = Profile(**p)
+                test_profile = Profile(**worker_profile)
                 # 20秒 (20000ms) の HTTP タイムアウトを指定
                 if prov == "google_ai_studio" and entered_key:
                     client = AIClient(test_profile, api_key=entered_key, timeout_ms=20000)
@@ -3534,27 +3665,29 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     except Exception:
                         pass
             finally:
-                self.test_queue.put((result, p, idx, current_test_id))
+                self.test_queue.put((result, worker_profile, target_profile_id, current_test_id))
 
         threading.Thread(target=test_worker, daemon=True).start()
         self._poll_test_queue()
 
     def _poll_test_queue(self):
+        if not self._is_widget_alive():
+            return
         try:
             while True:
                 item = self.test_queue.get_nowait()
                 if len(item) == 4:
-                    (result, p, idx, test_id) = item
+                    (result, p, ref_id_or_idx, test_id) = item
                     if test_id != getattr(self, "_active_test_id", None):
                         self._log_diagnostic_event("CONN_TEST_LATE_RESPONSE_DROPPED", p, result=result)
                         continue
                 else:
-                    (result, p, idx) = item
-                self._on_test_finished(result, p, idx)
+                    (result, p, ref_id_or_idx) = item
+                self._on_test_finished(result, p, ref_id_or_idx)
         except queue.Empty:
             pass
 
-        if self._is_testing:
+        if self._is_testing and not getattr(self, "_is_closing", False):
             # 20秒セーフティ・タイムアウト判定 (UI層)
             if hasattr(self, "_test_start_time") and (time.perf_counter() - self._test_start_time > 20.0):
                 self._handle_test_timeout()
@@ -3562,17 +3695,25 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.test_after_id = self.after(50, self._poll_test_queue)
 
     def _handle_test_timeout(self):
+        target_pid = getattr(self, "_active_test_profile_id", None)
         self._is_testing = False
         self._active_test_id = None
+        self._active_test_profile_id = None
+        if getattr(self, "_is_closing", False):
+            return
         self.btn_conn_test.configure(state="normal", text="接続テスト")
 
-        idx = self._get_selected_index()
+        idx = None
+        if target_pid:
+            idx = next((i for i, item in enumerate(self.profiles) if item.get("id") == target_pid), None)
+        else:
+            idx = self._get_selected_index()
         if idx is not None and 0 <= idx < len(self.profiles):
             p = self.profiles[idx]
             p["api_verification_status"] = "failed"
             if "last_latency" in p:
                 del p["last_latency"]
-            self._refresh_profile_list(selected_row=idx)
+            self._refresh_profile_list(selected_row=self._get_selected_index())
             self._log_diagnostic_event("CONN_TEST_UI_TIMEOUT", p)
 
         self._show_connection_result_dialog(
@@ -3588,16 +3729,44 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         else:
             messagebox.showerror(title, message, parent=self, ok_text="閉じる")
 
-    def _on_test_finished(self, result: dict, profile_dict: dict, profile_idx: int):
+    def _on_test_finished(self, result: dict, profile_dict: dict, profile_idx):
         self._is_testing = False
         self._active_test_id = None
+        self._active_test_profile_id = None
+        if getattr(self, "_is_closing", False):
+            return
         self.btn_conn_test.configure(state="normal", text="接続テスト")
 
+        # 対象プロファイルを ID ベースで解決（テスト中に切替・削除された場合の誤更新防止）
+        profiles_list = getattr(self, "profiles", None)
+        if isinstance(profiles_list, list):
+            target_id = profile_idx if isinstance(profile_idx, str) else profile_dict.get("id")
+            target_idx = None
+            if target_id:
+                target_idx = next((i for i, item in enumerate(profiles_list) if item.get("id") == target_id), None)
+            elif isinstance(profile_idx, int) and 0 <= profile_idx < len(profiles_list):
+                target_idx = profile_idx
+
+            if target_idx is None:
+                # テスト中に対象プロファイルが削除された場合は他プロファイルを汚さず安全中断
+                self._log_diagnostic_event("CONN_TEST_TARGET_REMOVED", profile_dict, result=result)
+                return
+
+            target_profile = profiles_list[target_idx]
+            try:
+                selected_now = self._get_selected_index()
+            except Exception:
+                selected_now = None
+            refresh_row = selected_now if selected_now is not None and 0 <= selected_now < len(profiles_list) else target_idx
+        else:
+            target_profile = profile_dict
+            refresh_row = profile_idx if isinstance(profile_idx, int) else 0
+
         if result and result.get("success"):
-            profile_dict["api_verification_status"] = "verified"
+            target_profile["api_verification_status"] = "verified"
             elapsed_sec = result.get("elapsed", 0.0)
             elapsed_str = f"{elapsed_sec:.2f}秒"
-            profile_dict["last_latency"] = elapsed_str
+            target_profile["last_latency"] = elapsed_str
 
             has_match_info = "model_match_status" in result or "actual_model" in result
             actual_model = result.get("actual_model")
@@ -3605,27 +3774,27 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if has_match_info:
                 if not match_status:
                     match_status = "match" if actual_model else "unconfirmed"
-                profile_dict["last_actual_model"] = actual_model or "実処理モデル未確認"
-                profile_dict["model_match_status"] = match_status
+                target_profile["last_actual_model"] = actual_model or "実処理モデル未確認"
+                target_profile["model_match_status"] = match_status
             else:
-                profile_dict["last_actual_model"] = ""
-                profile_dict["model_match_status"] = ""
+                target_profile["last_actual_model"] = ""
+                target_profile["model_match_status"] = ""
 
-            self._refresh_profile_list(selected_row=profile_idx)
+            self._refresh_profile_list(selected_row=refresh_row)
 
-            env_disp = "本番環境" if profile_dict.get("environment") == "PRODUCTION" else "テスト環境"
-            prov_id = profile_dict.get("provider")
+            env_disp = "本番環境" if target_profile.get("environment") == "PRODUCTION" else "テスト環境"
+            prov_id = target_profile.get("provider")
             if prov_id == "amivoice_bedrock":
                 prov_disp = "AmiVoice (nolog) + Amazon Bedrock"
             elif prov_id == "vertex_ai":
                 prov_disp = "Vertex AI"
             else:
                 prov_disp = "Google AI Studio"
-            model_disp = profile_dict.get("model", "")
+            model_disp = target_profile.get("model", "")
             elapsed_ms = int(elapsed_sec * 1000)
             elapsed_disp = f"{elapsed_ms}ms"
 
-            self._log_diagnostic_event("CONN_TEST_SUCCESS", profile_dict, result=result)
+            self._log_diagnostic_event("CONN_TEST_SUCCESS", target_profile, result=result)
 
             if has_match_info:
                 actual_disp = actual_model if actual_model else "実処理モデル未確認"
@@ -3659,17 +3828,17 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 is_success=True,
             )
         else:
-            profile_dict["api_verification_status"] = "failed"
-            profile_dict["last_actual_model"] = ""
-            profile_dict["model_match_status"] = ""
-            if "last_latency" in profile_dict:
-                del profile_dict["last_latency"]
-            self._refresh_profile_list(selected_row=profile_idx)
-            self._log_diagnostic_event("CONN_TEST_FAIL", profile_dict, result=result)
+            target_profile["api_verification_status"] = "failed"
+            target_profile["last_actual_model"] = ""
+            target_profile["model_match_status"] = ""
+            if "last_latency" in target_profile:
+                del target_profile["last_latency"]
+            self._refresh_profile_list(selected_row=refresh_row)
+            self._log_diagnostic_event("CONN_TEST_FAIL", target_profile, result=result)
             err_msg = result.get("message", "接続エラー") if result else "不明なエラー"
             err_det = mask_sensitive_text(result.get("detail", "") if result else "")
             if (
-                profile_dict.get("provider") == "vertex_ai"
+                target_profile.get("provider") == "vertex_ai"
                 and result
                 and result.get("status_code") == 401
                 and "再認証" not in err_det
@@ -3677,7 +3846,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 err_det = (
                     f"{err_det}\n\n{format_adc_reauth_guidance('test')}"
                     if err_det
-                    else format_adc_reauth_guidance("test")
+                    else format_adc_reauth_guidance('test')
                 )
             status_code = result.get("status_code") if isinstance(result, dict) else None
             err_code = result.get("error_code") if isinstance(result, dict) else None
@@ -3688,7 +3857,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 or "Timeout" in err_type
             )
             if status_code == 503:
-                if profile_dict.get("provider") == "amivoice_bedrock":
+                if target_profile.get("provider") == "amivoice_bedrock":
                     lead_line = "接続テストに失敗しました（クラウドAI側の混雑により一時的に接続できません）。\n"
                 else:
                     lead_line = "接続テストに失敗しました（Google 側の混雑により一時的に接続できません）。\n"
@@ -3731,7 +3900,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 f"アクティブなプロファイルが複数存在します ({active_count}件)。有効にできるプロファイルは最大1件です。"
             )
 
-        # (2) PRODリージョン国内制限等の厳格検証
+        # (2) PRODリージョン国内制限等の厳格検証 (config_manager.py と一貫した許可ホワイトリスト)
         for p in self.profiles:
             if p.get("environment") == "PRODUCTION":
                 prov = p.get("provider", "vertex_ai")
@@ -3742,15 +3911,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                             f"本番環境(PRODUCTION)の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。\n指定値: {reg}"
                         )
                     model_val = str(p.get("model") or "").strip()
-                    if model_val and not model_val.startswith("jp."):
+                    if not model_val or not model_val.startswith("jp."):
                         raise ValueError(
                             f"本番環境(PRODUCTION)の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。\n指定値: {model_val}"
                         )
-                else:
+                elif prov == "vertex_ai":
                     if reg not in ("asia-northeast1", "asia-northeast2"):
                         raise ValueError(
                             f"本番環境(PRODUCTION)のRegionは国内(東京/大阪)のみ許可されています。\n指定値: {reg}"
                         )
+                else:
+                    raise ValueError(
+                        f"本番環境(PRODUCTION)で許可されていないプロバイダーが指定されています。\n指定値: {prov}"
+                    )
 
         # 1. APIキー変更時のKeyring credential_ref 再割り当て & ロールバック準備
         # 既存プロファイルのcredential_refに紐づくKeyringパスワードを上書きすると、
@@ -3870,13 +4043,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.STT))
             remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.LLM))
 
-        for _, old_ref, _, was_two_stage in ref_reassignments:
+        for _, old_ref, _, _ in ref_reassignments:
             if old_ref and old_ref not in remaining_refs:
-                if was_two_stage:
-                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT))
-                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM))
-                else:
-                    self.pending_delete_credentials.add(old_ref)
+                self.pending_delete_credentials.add(old_ref)
+                self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT))
+                self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM))
 
         # (2) keyring 削除キューの適用 (残存プロファイルで参照中の ref / account は保護; 分割チャンクも一括削除)
         logger = getattr(self, "logger", None) or setup_logger()
@@ -3896,6 +4067,25 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             active_p = next((p for p in self.profiles if p.get("is_active")), None)
             self.on_profile_activated(active_p)
 
+    def _close(self):
+        """接続テストタイマー停止・フラグ無効化・グラブ解放・破棄の共通終了処理"""
+        self._is_closing = True
+        self._is_testing = False
+        self._active_test_id = None
+        self._active_test_profile_id = None
+        timer_id = getattr(self, "test_after_id", None)
+        if timer_id:
+            try:
+                self.after_cancel(timer_id)
+            except Exception:
+                pass
+            self.test_after_id = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
+
     def save_settings_in_place(self):
         """ダイアログを閉じずに現在の設定を保存"""
         try:
@@ -3905,18 +4095,20 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             messagebox.showinfo(
                 "保存完了",
                 "接続プロファイルの設定を保存しました。そのままテストや編集を継続できます。",
+                parent=self,
             )
         except Exception as e:
-            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
 
     def save_and_close(self):
         """設定を保存してダイアログを閉じる"""
         try:
             self._commit_storage()
-            self.grab_release()
-            self.destroy()
+            self._close()
         except Exception as e:
-            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
 
     def on_cancel_and_close(self):
         """保存せずに閉じる（変更がある場合は破棄確認）"""
@@ -3931,8 +4123,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if not messagebox.askyesno(
                 "変更の破棄確認",
                 "編集中のプロファイル設定やAPIキーの変更が保存されていません。\n変更を破棄して画面を閉じますか？",
+                parent=self,
             ):
                 return
 
-        self.grab_release()
-        self.destroy()
+        self._close()
