@@ -26,6 +26,7 @@ from typing import Callable, Optional, Tuple
 import customtkinter as ctk
 
 from app_paths import get_app_icon_path
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 VALID_LAYOUTS = ("vertical", "horizontal")
@@ -47,31 +48,31 @@ class EnvPalette:
     dot: str
 
 
-def get_env_palette(environment: str) -> EnvPalette:
+def get_env_palette(environment: str, mode: Optional[str] = None) -> EnvPalette:
     """Return consistent visual styling for TEST / PRODUCTION / UNCONFIGURED."""
     env_upper = str(environment or "").upper()
     if env_upper == "PRODUCTION":
         return EnvPalette(
             label="本番",
-            bg="#e8f5e9",
-            border="#2e7d32",
-            text="#1b5e20",
-            dot="#2e7d32",
+            bg=ui_theme.resolve_color(ui_theme.ENV_PROD_BADGE_BG, mode),
+            border=ui_theme.resolve_color(ui_theme.ENV_PROD_BADGE_BORDER, mode),
+            text=ui_theme.resolve_color(ui_theme.ENV_PROD_BADGE_TEXT, mode),
+            dot=ui_theme.resolve_color(ui_theme.ENV_PROD_BADGE_DOT, mode),
         )
     if env_upper == "TEST":
         return EnvPalette(
             label="テスト",
-            bg="#fff8e1",
-            border="#d97706",
-            text="#92400e",
-            dot="#d97706",
+            bg=ui_theme.resolve_color(ui_theme.ENV_TEST_BADGE_BG, mode),
+            border=ui_theme.resolve_color(ui_theme.ENV_TEST_BADGE_BORDER, mode),
+            text=ui_theme.resolve_color(ui_theme.ENV_TEST_BADGE_TEXT, mode),
+            dot=ui_theme.resolve_color(ui_theme.ENV_TEST_BADGE_DOT, mode),
         )
     return EnvPalette(
         label="未設定",
-        bg="#eceff1",
-        border="#757575",
-        text="#424242",
-        dot="#757575",
+        bg=ui_theme.resolve_color(ui_theme.ENV_UNSET_BADGE_BG, mode),
+        border=ui_theme.resolve_color(ui_theme.ENV_UNSET_BADGE_BORDER, mode),
+        text=ui_theme.resolve_color(ui_theme.ENV_UNSET_BADGE_TEXT, mode),
+        dot=ui_theme.resolve_color(ui_theme.ENV_UNSET_BADGE_DOT, mode),
     )
 
 
@@ -89,15 +90,15 @@ def format_counts_text(
     return f"本番 {p}件 / テスト {t}件"
 
 
-def get_volume_bar_color(warning_state: str, *, is_recording: bool) -> str:
+def get_volume_bar_color(warning_state: str, *, is_recording: bool, mode: Optional[str] = None) -> str:
     """Pick progress bar color communicating normal / silent / clipping state."""
     if warning_state == "clipping":
-        return "#d32f2f"
+        return ui_theme.resolve_color(ui_theme.VOL_CLIPPING, mode)
     if warning_state == "silent":
-        return "#f59e0b"
+        return ui_theme.resolve_color(ui_theme.VOL_SILENT, mode)
     if is_recording:
-        return "#2e7d32"
-    return "#4caf50"
+        return ui_theme.resolve_color(ui_theme.VOL_RECORDING, mode)
+    return ui_theme.resolve_color(ui_theme.VOL_IDLE, mode)
 
 
 def clamp_window_position(
@@ -168,7 +169,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
         self._btn_restore: Optional[ctk.CTkButton] = None
 
         self.title("MeSA mini")
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
         self.resizable(False, False)
         self.attributes("-topmost", self._topmost)
 
@@ -244,7 +245,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
 
         container = ctk.CTkFrame(
             self,
-            fg_color="#f5f6f8",
+            fg_color=ui_theme.BG_WINDOW,
             corner_radius=0,
         )
         container.pack(fill="both", expand=True)
@@ -262,7 +263,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
         parent.grid_rowconfigure(2, weight=1)
 
         # Row 1: Environment badge + saved audio counts
-        row1 = ctk.CTkFrame(parent, fg_color="#ffffff", corner_radius=4, border_width=1, border_color="#d1d5db")
+        row1 = ctk.CTkFrame(parent, fg_color=ui_theme.BG_SURFACE, corner_radius=4, border_width=1, border_color=ui_theme.BORDER_DEFAULT)
         row1.grid(row=0, column=0, padx=8, pady=(8, 4), sticky="ew")
         self._env_badge = row1
 
@@ -270,7 +271,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             row1,
             text="● 未設定",
             font=_app_font(size=12, weight="bold"),
-            text_color="#424242",
+            text_color=ui_theme.TEXT_LABEL_DIM,
         )
         self._lbl_env.pack(side="left", padx=(8, 6), pady=3)
 
@@ -278,7 +279,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             row1,
             text="本番 0件 / テスト 0件",
             font=_app_font(size=11, weight="bold"),
-            text_color="#374151",
+            text_color=ui_theme.TEXT_SUBTITLE,
         )
         self._lbl_counts.pack(side="right", padx=(4, 8), pady=3)
 
@@ -291,7 +292,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             row2,
             text="00:00",
             font=_app_font(size=17, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             width=58,
             anchor="w",
         )
@@ -301,9 +302,9 @@ class MiniGuiWindow(ctk.CTkToplevel):
             row2,
             height=12,
             corner_radius=5,
-            fg_color="#e5e7eb",
-            progress_color="#4caf50",
-            border_color="#424242",
+            fg_color=ui_theme.BG_HOVER_NEUTRAL,
+            progress_color=ui_theme.VOL_IDLE,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=1,
         )
         self._volume_bar.grid(row=0, column=1, sticky="ew", padx=(0, 2))
@@ -343,10 +344,10 @@ class MiniGuiWindow(ctk.CTkToplevel):
             text="↗ 戻す",
             height=34,
             corner_radius=4,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             font=_app_font(size=12, weight="bold"),
             command=self._handle_restore_click,
@@ -360,10 +361,10 @@ class MiniGuiWindow(ctk.CTkToplevel):
         # Environment pill
         env_badge = ctk.CTkFrame(
             parent,
-            fg_color="#eceff1",
+            fg_color=ui_theme.ENV_UNSET_BADGE_BG,
             corner_radius=4,
             border_width=1,
-            border_color="#757575",
+            border_color=ui_theme.ENV_UNSET_BADGE_BORDER,
         )
         env_badge.grid(row=0, column=0, padx=(8, 4), pady=8, sticky="ns")
         self._env_badge = env_badge
@@ -372,7 +373,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             env_badge,
             text="● 未設定",
             font=_app_font(size=11, weight="bold"),
-            text_color="#424242",
+            text_color=ui_theme.ENV_UNSET_BADGE_TEXT,
         )
         self._lbl_env.pack(padx=7, pady=4, expand=True)
 
@@ -381,7 +382,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             parent,
             text="本0/テ0",
             font=_app_font(size=11, weight="bold"),
-            text_color="#374151",
+            text_color=ui_theme.TEXT_SUBTITLE,
             width=58,
         )
         self._lbl_counts.grid(row=0, column=1, padx=3, pady=8)
@@ -391,7 +392,7 @@ class MiniGuiWindow(ctk.CTkToplevel):
             parent,
             text="00:00",
             font=_app_font(size=14, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             width=50,
             anchor="center",
         )
@@ -402,9 +403,9 @@ class MiniGuiWindow(ctk.CTkToplevel):
             parent,
             height=12,
             corner_radius=5,
-            fg_color="#e5e7eb",
-            progress_color="#4caf50",
-            border_color="#424242",
+            fg_color=ui_theme.BG_HOVER_NEUTRAL,
+            progress_color=ui_theme.VOL_IDLE,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=1,
         )
         self._volume_bar.grid(row=0, column=3, padx=(4, 6), pady=8, sticky="ew")
@@ -441,15 +442,19 @@ class MiniGuiWindow(ctk.CTkToplevel):
             width=72,
             height=34,
             corner_radius=4,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             font=_app_font(size=12, weight="bold"),
             command=self._handle_restore_click,
         )
         self._btn_restore.grid(row=0, column=6, padx=(2, 8), pady=8)
+
+    def refresh_theme(self) -> None:
+        """Re-apply theme-resolved colors (for live Light/Dark/System switching)."""
+        self._apply_state_to_widgets()
 
     def _apply_state_to_widgets(self) -> None:
         if self._closed:
@@ -460,12 +465,22 @@ class MiniGuiWindow(ctk.CTkToplevel):
         except Exception:
             return
         palette = get_env_palette(self._environment)
+        is_dark = ui_theme.get_effective_mode() == "dark"
 
         if self._env_badge is not None:
-            self._env_badge.configure(fg_color=palette.bg, border_color=palette.border)
+            if self._is_recording and is_dark:
+                self._env_badge.configure(
+                    fg_color=ui_theme.resolve_color(ui_theme.MINIGUI_REC_BADGE_BG),
+                    border_color=ui_theme.resolve_color(ui_theme.MINIGUI_REC_BADGE_BORDER),
+                )
+            else:
+                self._env_badge.configure(fg_color=palette.bg, border_color=palette.border)
         if self._lbl_env is not None:
             prefix = "● REC " if self._is_recording else "● "
-            env_text_color = "#b71c1c" if self._is_recording else palette.text
+            if self._is_recording:
+                env_text_color = ui_theme.resolve_color(ui_theme.MINIGUI_REC_BADGE_TEXT)
+            else:
+                env_text_color = palette.text
             self._lbl_env.configure(text=f"{prefix}{palette.label}", text_color=env_text_color)
 
         if self._lbl_counts is not None:
@@ -477,7 +492,11 @@ class MiniGuiWindow(ctk.CTkToplevel):
             )
 
         if self._lbl_timer is not None:
-            timer_color = "#b71c1c" if self._is_recording else "#212121"
+            timer_color = (
+                ui_theme.resolve_color(ui_theme.TEXT_ERROR_DEEP)
+                if self._is_recording
+                else ui_theme.resolve_color(ui_theme.TEXT_PRIMARY)
+            )
             self._lbl_timer.configure(text=self._elapsed_text, text_color=timer_color)
 
         if self._volume_bar is not None:
@@ -493,19 +512,19 @@ class MiniGuiWindow(ctk.CTkToplevel):
             if self._is_recording or not self._can_start:
                 self._btn_start.configure(
                     state="disabled",
-                    fg_color="#eceff1",
-                    hover_color="#eceff1",
-                    text_color="#9e9e9e",
-                    border_color="#bdbdbd",
+                    fg_color=ui_theme.BG_TRACK_MUTED,
+                    hover_color=ui_theme.BG_TRACK_MUTED,
+                    text_color=ui_theme.TEXT_DISABLED,
+                    border_color=ui_theme.BORDER_MUTED,
                     border_width=1,
                 )
             else:
                 self._btn_start.configure(
                     state="normal",
-                    fg_color="#ffebee",
-                    hover_color="#ffcdd2",
-                    text_color="#b71c1c",
-                    border_color="#c62828",
+                    fg_color=ui_theme.REC_BTN_READY_BG,
+                    hover_color=ui_theme.REC_BTN_READY_HOVER,
+                    text_color=ui_theme.REC_BTN_READY_TEXT,
+                    border_color=ui_theme.REC_BTN_READY_BORDER,
                     border_width=2,
                 )
 
@@ -513,19 +532,19 @@ class MiniGuiWindow(ctk.CTkToplevel):
             if self._is_recording:
                 self._btn_stop.configure(
                     state="normal",
-                    fg_color="#ffebee",
-                    hover_color="#ffcdd2",
-                    text_color="#b71c1c",
-                    border_color="#c62828",
+                    fg_color=ui_theme.REC_BTN_READY_BG,
+                    hover_color=ui_theme.REC_BTN_READY_HOVER,
+                    text_color=ui_theme.REC_BTN_READY_TEXT,
+                    border_color=ui_theme.REC_BTN_READY_BORDER,
                     border_width=2,
                 )
             else:
                 self._btn_stop.configure(
                     state="disabled",
-                    fg_color="#eceff1",
-                    hover_color="#eceff1",
-                    text_color="#9e9e9e",
-                    border_color="#bdbdbd",
+                    fg_color=ui_theme.BG_TRACK_MUTED,
+                    hover_color=ui_theme.BG_TRACK_MUTED,
+                    text_color=ui_theme.TEXT_DISABLED,
+                    border_color=ui_theme.BORDER_MUTED,
                     border_width=1,
                 )
 

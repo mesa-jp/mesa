@@ -24,6 +24,7 @@ from config_manager import ConfigManager
 from app_logger import setup_logger, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 
@@ -90,6 +91,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.destroy()
             return
 
+        self.configure(fg_color=ui_theme.BG_WINDOW)
         self.initial_json = self._serialize_state(
             self.dict_enabled, self.dict_instruction, self.terms
         )
@@ -132,7 +134,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             container,
             text="⚠️ 注意: 患者氏名・患者ID・個別の診療内容など、患者個人を特定できる情報は辞書に登録しないでください。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#c62828",
+            text_color=ui_theme.TEXT_ERROR,
             anchor="w",
             justify="left",
         )
@@ -142,7 +144,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             container,
             text="ℹ️ AmiVoice + Amazon Bedrock 利用時は、登録語句と読み方が音声認識時にも動的適用されます（ログ保存なし・サーバー非保存）。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=10),
-            text_color="#455a64",
+            text_color=ui_theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
         )
@@ -153,7 +155,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             container,
             text="AIへの辞書指示プロンプト（辞書の使い方・注意事項）:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#333333",
+            text_color=ui_theme.TEXT_BODY,
             anchor="w",
         )
         self.lbl_inst_title.pack(fill="x", pady=(0, 2))
@@ -161,9 +163,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         self.text_instruction = ctk.CTkTextbox(
             container,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
             corner_radius=3,
             height=78,
@@ -182,9 +184,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             footer,
             text="💾 設定を保存",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_SAVE_GREEN,
+            hover_color=ui_theme.ACCENT_SAVE_GREEN_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             height=34,
             corner_radius=4,
             command=self.save_settings_in_place,
@@ -196,9 +198,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存して閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             height=34,
             corner_radius=4,
             command=self.save_and_close,
@@ -209,10 +211,10 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存せずに閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -229,9 +231,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             text="音声認識補助辞書を有効にする（AIプロンプトに辞書情報を付加する）",
             variable=self.var_dict_enabled,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
-            text_color="#1565c0",
-            fg_color="#1976d2",
-            hover_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
             corner_radius=4,
             command=self._on_dict_enabled_toggled,
         )
@@ -256,7 +258,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             table_header_frame,
             text="【登録済み用語一覧】",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_terms_title.pack(side="left")
@@ -265,65 +267,21 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             table_header_frame,
             text=f"登録件数: {len(self.terms)} 件",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#616161",
+            text_color=ui_theme.TEXT_HINT,
         )
         self.lbl_terms_count.pack(side="right")
 
-        # Treeview テーブル (標準 ttk.Treeview)
+        # Treeview テーブル (標準 ttk.Treeview; スタイルは ui_theme で統一管理)
         self.table_frame = ctk.CTkFrame(
             left_pane,
-            fg_color="#ffffff",
-            border_color="#616161",
+            fg_color=ui_theme.BG_INPUT,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
         self.table_frame.pack(fill="both", expand=True)
 
-        style = ttk.Style()
-        style.theme_use("clam")
-        style.configure(
-            "DictTree.Treeview",
-            font=(DEFAULT_JP_FONT, 10),
-            rowheight=24,
-            background="#ffffff",
-            fieldbackground="#ffffff",
-            foreground="#212121",
-            borderwidth=0,
-        )
-        style.configure(
-            "DictTree.Treeview.Heading",
-            font=(DEFAULT_JP_FONT, 10, "bold"),
-            background="#f0f0f0",
-            foreground="#333333",
-            relief="flat",
-        )
-        style.map(
-            "DictTree.Treeview",
-            background=[("selected", "#e3f2fd")],
-            foreground=[("selected", "#0d47a1")],
-        )
-
-        style.configure(
-            "DictTreeDisabled.Treeview",
-            font=(DEFAULT_JP_FONT, 10),
-            rowheight=24,
-            background="#f5f5f5",
-            fieldbackground="#f5f5f5",
-            foreground="#9e9e9e",
-            borderwidth=0,
-        )
-        style.configure(
-            "DictTreeDisabled.Treeview.Heading",
-            font=(DEFAULT_JP_FONT, 10, "bold"),
-            background="#eeeeee",
-            foreground="#9e9e9e",
-            relief="flat",
-        )
-        style.map(
-            "DictTreeDisabled.Treeview",
-            background=[("selected", "#eeeeee")],
-            foreground=[("selected", "#9e9e9e")],
-        )
+        ui_theme.apply_ttk_theme()
 
         tree_scroll = ttk.Scrollbar(self.table_frame, orient="vertical")
         self.tree_terms = ttk.Treeview(
@@ -353,8 +311,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         # --- 5-B. 右ペイン: 用語の登録・編集フォーム ---
         self.form_frame = ctk.CTkFrame(
             middle_pane,
-            fg_color="#fafafa",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
         )
@@ -366,7 +324,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             text="【用語の登録・編集】",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#424242",
+            text_color=ui_theme.TEXT_LABEL_DIM,
             anchor="w",
         )
         self.lbl_form_title.grid(row=0, column=0, columnspan=2, padx=12, pady=(8, 4), sticky="w")
@@ -376,7 +334,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             text="語句 (正式名称):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_field_canonical.grid(row=1, column=0, columnspan=2, padx=12, pady=(4, 1), sticky="w")
@@ -385,8 +343,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             placeholder_text="例: ロキソニン錠、第一病院",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
             height=28,
         )
         self.entry_canonical.grid(row=2, column=0, columnspan=2, padx=12, pady=(0, 4), sticky="ew")
@@ -397,7 +355,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             text="よみかた (ひらがな):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_field_readings.grid(row=3, column=0, columnspan=2, padx=12, pady=(4, 1), sticky="w")
@@ -406,8 +364,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             placeholder_text="例: ろきそにんじょう (カンマ区切り可)",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
             height=28,
         )
         self.entry_readings.grid(row=4, column=0, columnspan=2, padx=12, pady=(0, 4), sticky="ew")
@@ -418,7 +376,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             text="分類:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_field_category.grid(row=5, column=0, columnspan=2, padx=12, pady=(4, 1), sticky="w")
@@ -427,8 +385,8 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             self.form_frame,
             values=CATEGORIES,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
             height=28,
         )
         self.combo_category.set("薬品名")
@@ -448,10 +406,10 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             form_btn_frame,
             text="新規項目を入力",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             height=32,
             corner_radius=4,
@@ -463,10 +421,10 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             form_btn_frame,
             text="選択した用語を削除",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#ef9a9a",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             height=32,
             corner_radius=4,
@@ -480,10 +438,10 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             form_btn_frame,
             text="リストに追加／更新",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#e3f2fd",
-            hover_color="#bbdefb",
-            text_color="#1565c0",
-            border_color="#1976d2",
+            fg_color=ui_theme.TINT_BLUE_BG,
+            hover_color=ui_theme.TINT_BLUE_HOVER,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -503,95 +461,95 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         if is_enabled:
             self.text_instruction.configure(
                 state="normal",
-                fg_color="#ffffff",
-                text_color="#212121",
-                border_color="#757575",
+                fg_color=ui_theme.BG_INPUT,
+                text_color=ui_theme.TEXT_PRIMARY,
+                border_color=ui_theme.BORDER_MID_GRAY,
             )
-            self.lbl_inst_title.configure(text_color="#333333")
+            self.lbl_inst_title.configure(text_color=ui_theme.TEXT_BODY)
         else:
             self.text_instruction.configure(
                 state="disabled",
-                fg_color="#f5f5f5",
-                text_color="#9e9e9e",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED,
+                text_color=ui_theme.TEXT_DISABLED,
+                border_color=ui_theme.BORDER_MUTED,
             )
-            self.lbl_inst_title.configure(text_color="#9e9e9e")
+            self.lbl_inst_title.configure(text_color=ui_theme.TEXT_DISABLED)
 
         # 2. 一覧テーブル (Treeview)
         if is_enabled:
             self.tree_terms.configure(style="DictTree.Treeview")
-            self.table_frame.configure(border_color="#616161")
-            self.lbl_terms_title.configure(text_color="#212121")
-            self.lbl_terms_count.configure(text_color="#616161")
+            self.table_frame.configure(border_color=ui_theme.BORDER_STRONG)
+            self.lbl_terms_title.configure(text_color=ui_theme.TEXT_PRIMARY)
+            self.lbl_terms_count.configure(text_color=ui_theme.TEXT_HINT)
         else:
             self.tree_terms.configure(style="DictTreeDisabled.Treeview")
-            self.table_frame.configure(border_color="#bdbdbd")
-            self.lbl_terms_title.configure(text_color="#9e9e9e")
-            self.lbl_terms_count.configure(text_color="#9e9e9e")
+            self.table_frame.configure(border_color=ui_theme.BORDER_MUTED)
+            self.lbl_terms_title.configure(text_color=ui_theme.TEXT_DISABLED)
+            self.lbl_terms_count.configure(text_color=ui_theme.TEXT_DISABLED)
             sel = self.tree_terms.selection()
             if sel:
                 self.tree_terms.selection_remove(sel)
 
         # 3. フォーム入力欄
         if is_enabled:
-            self.entry_canonical.configure(state="normal", fg_color="#ffffff", text_color="#212121")
-            self.entry_readings.configure(state="normal", fg_color="#ffffff", text_color="#212121")
-            self.combo_category.configure(state="normal", fg_color="#ffffff", text_color="#212121")
-            self.form_frame.configure(fg_color="#fafafa", border_color="#616161")
-            self.lbl_form_title.configure(text_color="#424242")
-            self.lbl_field_canonical.configure(text_color="#212121")
-            self.lbl_field_readings.configure(text_color="#212121")
-            self.lbl_field_category.configure(text_color="#212121")
+            self.entry_canonical.configure(state="normal", fg_color=ui_theme.BG_INPUT, text_color=ui_theme.TEXT_PRIMARY)
+            self.entry_readings.configure(state="normal", fg_color=ui_theme.BG_INPUT, text_color=ui_theme.TEXT_PRIMARY)
+            self.combo_category.configure(state="normal", fg_color=ui_theme.BG_INPUT, text_color=ui_theme.TEXT_PRIMARY)
+            self.form_frame.configure(fg_color=ui_theme.BG_SURFACE_SUBTLE, border_color=ui_theme.BORDER_STRONG)
+            self.lbl_form_title.configure(text_color=ui_theme.TEXT_LABEL_DIM)
+            self.lbl_field_canonical.configure(text_color=ui_theme.TEXT_PRIMARY)
+            self.lbl_field_readings.configure(text_color=ui_theme.TEXT_PRIMARY)
+            self.lbl_field_category.configure(text_color=ui_theme.TEXT_PRIMARY)
         else:
-            self.entry_canonical.configure(state="disabled", fg_color="#f5f5f5", text_color="#9e9e9e")
-            self.entry_readings.configure(state="disabled", fg_color="#f5f5f5", text_color="#9e9e9e")
-            self.combo_category.configure(state="disabled", fg_color="#f5f5f5", text_color="#9e9e9e")
-            self.form_frame.configure(fg_color="#f5f5f5", border_color="#bdbdbd")
-            self.lbl_form_title.configure(text_color="#9e9e9e")
-            self.lbl_field_canonical.configure(text_color="#9e9e9e")
-            self.lbl_field_readings.configure(text_color="#9e9e9e")
-            self.lbl_field_category.configure(text_color="#9e9e9e")
+            self.entry_canonical.configure(state="disabled", fg_color=ui_theme.BG_DISABLED, text_color=ui_theme.TEXT_DISABLED)
+            self.entry_readings.configure(state="disabled", fg_color=ui_theme.BG_DISABLED, text_color=ui_theme.TEXT_DISABLED)
+            self.combo_category.configure(state="disabled", fg_color=ui_theme.BG_DISABLED, text_color=ui_theme.TEXT_DISABLED)
+            self.form_frame.configure(fg_color=ui_theme.BG_DISABLED, border_color=ui_theme.BORDER_MUTED)
+            self.lbl_form_title.configure(text_color=ui_theme.TEXT_DISABLED)
+            self.lbl_field_canonical.configure(text_color=ui_theme.TEXT_DISABLED)
+            self.lbl_field_readings.configure(text_color=ui_theme.TEXT_DISABLED)
+            self.lbl_field_category.configure(text_color=ui_theme.TEXT_DISABLED)
 
         # 4. フォームボタン
         if is_enabled:
             self.btn_clear_form.configure(
                 state="normal",
-                fg_color="#f5f5f5",
-                hover_color="#e0e0e0",
-                text_color="#424242",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED,
+                hover_color=ui_theme.BG_HOVER_LIGHT,
+                text_color=ui_theme.TEXT_LABEL_DIM,
+                border_color=ui_theme.BORDER_MUTED,
             )
             self.btn_add_or_update.configure(
                 state="normal",
-                fg_color="#e3f2fd",
-                hover_color="#bbdefb",
-                text_color="#1565c0",
-                border_color="#1976d2",
+                fg_color=ui_theme.TINT_BLUE_BG,
+                hover_color=ui_theme.TINT_BLUE_HOVER,
+                text_color=ui_theme.TINT_BLUE_TEXT,
+                border_color=ui_theme.ACCENT_PRIMARY,
             )
             self.btn_delete_term.configure(
                 state="normal" if self.selected_term_index >= 0 else "disabled",
-                fg_color="#ffffff" if self.selected_term_index >= 0 else "#eeeeee",
-                text_color="#c62828" if self.selected_term_index >= 0 else "#9e9e9e",
-                border_color="#ef9a9a" if self.selected_term_index >= 0 else "#bdbdbd",
+                fg_color=ui_theme.TINT_RED_BG if self.selected_term_index >= 0 else ui_theme.BG_DISABLED_SUBTLE,
+                text_color=ui_theme.TINT_RED_TEXT if self.selected_term_index >= 0 else ui_theme.TEXT_DISABLED,
+                border_color=ui_theme.TINT_RED_BORDER if self.selected_term_index >= 0 else ui_theme.BORDER_MUTED,
             )
         else:
             self.btn_clear_form.configure(
                 state="disabled",
-                fg_color="#eeeeee",
-                text_color="#9e9e9e",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED_SUBTLE,
+                text_color=ui_theme.TEXT_DISABLED,
+                border_color=ui_theme.BORDER_MUTED,
             )
             self.btn_add_or_update.configure(
                 state="disabled",
-                fg_color="#eeeeee",
-                text_color="#9e9e9e",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED_SUBTLE,
+                text_color=ui_theme.TEXT_DISABLED,
+                border_color=ui_theme.BORDER_MUTED,
             )
             self.btn_delete_term.configure(
                 state="disabled",
-                fg_color="#eeeeee",
-                text_color="#9e9e9e",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED_SUBTLE,
+                text_color=ui_theme.TEXT_DISABLED,
+                border_color=ui_theme.BORDER_MUTED,
             )
 
     # ------------------------------------------------------------------
@@ -661,9 +619,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
             if bool(self.var_dict_enabled.get()):
                 self.btn_delete_term.configure(
                     state="normal",
-                    fg_color="#ffffff",
-                    text_color="#c62828",
-                    border_color="#ef9a9a",
+                    fg_color=ui_theme.TINT_RED_BG,
+                    text_color=ui_theme.TINT_RED_TEXT,
+                    border_color=ui_theme.TINT_RED_BORDER,
                 )
 
     def clear_form(self):
@@ -678,9 +636,9 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         self.btn_add_or_update.configure(text="リストに追加／更新")
         self.btn_delete_term.configure(
             state="disabled",
-            fg_color="#eeeeee",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED_SUBTLE,
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
         )
         self.btn_clear_form.configure(text="新規項目を入力")
 

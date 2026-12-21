@@ -13,6 +13,7 @@ import customtkinter as ctk
 
 from app_paths import get_app_icon_path, get_asset_path
 from config_manager import CURRENT_TERMS_DISPLAY_NAME, CURRENT_TERMS_VERSION
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 TERMS_DOC_RELATIVE_PATH = "docs/USER_TERMS_AND_DISCLAIMER.md"
@@ -130,7 +131,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "h1",
         font=(DEFAULT_JP_FONT, 16, "bold"),
-        foreground="#0f172a",
+        foreground=ui_theme.resolve_color(ui_theme.MD_H1_FG),
         spacing1=4,
         spacing3=6,
         lmargin1=8,
@@ -139,8 +140,8 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "h2",
         font=(DEFAULT_JP_FONT, 14, "bold"),
-        foreground="#0d47a1",
-        background="#e8f0fe",
+        foreground=ui_theme.resolve_color(ui_theme.MD_H2_FG),
+        background=ui_theme.resolve_color(ui_theme.TINT_BLUE_BG),
         spacing1=14,
         spacing3=6,
         lmargin1=8,
@@ -150,7 +151,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "h3",
         font=(DEFAULT_JP_FONT, 13, "bold"),
-        foreground="#1e3a8a",
+        foreground=ui_theme.resolve_color(ui_theme.MD_H3_FG),
         spacing1=9,
         spacing3=3,
         lmargin1=10,
@@ -160,7 +161,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "body",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#1f2937",
+        foreground=ui_theme.resolve_color(ui_theme.MD_BODY_FG),
         spacing2=3,
         spacing3=3,
         lmargin1=10,
@@ -170,7 +171,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "ol_item",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#1f2937",
+        foreground=ui_theme.resolve_color(ui_theme.MD_BODY_FG),
         spacing1=4,
         spacing2=3,
         spacing3=2,
@@ -181,7 +182,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "list_1",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#1f2937",
+        foreground=ui_theme.resolve_color(ui_theme.MD_BODY_FG),
         spacing2=3,
         spacing3=3,
         lmargin1=16,
@@ -191,7 +192,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "list_2",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#1f2937",
+        foreground=ui_theme.resolve_color(ui_theme.MD_BODY_FG),
         spacing2=3,
         spacing3=3,
         lmargin1=28,
@@ -201,8 +202,8 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "quote_info",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#0f172a",
-        background="#eff6ff",
+        foreground=ui_theme.resolve_color(ui_theme.MD_QUOTE_FG),
+        background=ui_theme.resolve_color(ui_theme.TINT_BLUE_LIGHT_BG),
         spacing2=3,
         spacing3=3,
         lmargin1=14,
@@ -212,8 +213,8 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "quote_warn",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#991b1b",
-        background="#fef2f2",
+        foreground=ui_theme.resolve_color(ui_theme.MD_QUOTE_WARN_FG),
+        background=ui_theme.resolve_color(ui_theme.MD_QUOTE_WARN_BG),
         spacing2=3,
         spacing3=3,
         lmargin1=14,
@@ -223,7 +224,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "rule",
         font=(DEFAULT_JP_FONT, 9),
-        foreground="#cbd5e1",
+        foreground=ui_theme.resolve_color(ui_theme.MD_HR_FG),
         spacing1=4,
         spacing3=4,
         lmargin1=8,
@@ -232,8 +233,8 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "table_hdr",
         font=(DEFAULT_JP_FONT, 12, "bold"),
-        foreground="#0d47a1",
-        background="#eff6ff",
+        foreground=ui_theme.resolve_color(ui_theme.TINT_BLUE_LIGHT_TEXT),
+        background=ui_theme.resolve_color(ui_theme.TINT_BLUE_LIGHT_BG),
         spacing1=6,
         spacing3=3,
         lmargin1=10,
@@ -243,7 +244,7 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
     inner.tag_config(
         "table_row",
         font=(DEFAULT_JP_FONT, 12),
-        foreground="#1f2937",
+        foreground=ui_theme.resolve_color(ui_theme.MD_BODY_FG),
         spacing2=3,
         spacing3=5,
         lmargin1=14,
@@ -253,8 +254,17 @@ def render_markdown_to_textbox(textbox: ctk.CTkTextbox, md_text: str) -> None:
 
     # インライン修飾（段落タグより後に定義して優先適用）
     inner.tag_config("inline_bold", font=(DEFAULT_JP_FONT, 12, "bold"))
-    inner.tag_config("inline_code", font=("Consolas", 11), foreground="#1e40af", background="#f1f5f9")
-    inner.tag_config("inline_link", font=(DEFAULT_JP_FONT, 12, "underline"), foreground="#1565c0")
+    inner.tag_config(
+        "inline_code",
+        font=("Consolas", 11),
+        foreground=ui_theme.resolve_color(ui_theme.MD_CODE_FG),
+        background=ui_theme.resolve_color(ui_theme.MD_CODE_BG),
+    )
+    inner.tag_config(
+        "inline_link",
+        font=(DEFAULT_JP_FONT, 12, "underline"),
+        foreground=ui_theme.resolve_color(ui_theme.MD_LINK_FG),
+    )
 
     lines = md_text.splitlines()
     quote_mode = "quote_info"
@@ -371,7 +381,7 @@ class TermsViewerDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.parent = parent
         self.title(title)
-        self.configure(fg_color="#f8f9fa")
+        self.configure(fg_color=ui_theme.BG_SURFACE_ALT)
         self.resizable(True, True)
         self.minsize(640, 480)
 
@@ -397,13 +407,13 @@ class TermsViewerDialog(ctk.CTkToplevel):
         self.grid_rowconfigure(1, weight=1)
         self.grid_columnconfigure(0, weight=1)
 
-        header = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=0)
+        header = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=0)
         header.grid(row=0, column=0, sticky="ew")
         ctk.CTkLabel(
             header,
             text=f"📜 MeSA 利用規約・免責事項（全文）— {CURRENT_TERMS_DISPLAY_NAME}",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=14, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         ).pack(fill="x", padx=16, pady=(12, 4))
 
@@ -416,7 +426,7 @@ class TermsViewerDialog(ctk.CTkToplevel):
             header,
             text=sub_info,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#546e7a",
+            text_color=ui_theme.TEXT_SECONDARY,
             anchor="w",
         ).pack(fill="x", padx=16, pady=(0, 8))
 
@@ -424,9 +434,9 @@ class TermsViewerDialog(ctk.CTkToplevel):
             self,
             wrap="char",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13),
-            fg_color="#ffffff",
-            text_color="#1f2937",
-            border_color="#cbd5e1",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_HEADING,
+            border_color=ui_theme.BORDER_DEFAULT,
             border_width=1,
             corner_radius=6,
         )
@@ -441,9 +451,9 @@ class TermsViewerDialog(ctk.CTkToplevel):
             text="閉じる",
             width=120,
             height=34,
-            fg_color="#1565c0",
-            hover_color="#0d47a1",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_BLUE_DARK,
+            hover_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
             command=self._on_close,
         ).pack(side="right")
@@ -512,7 +522,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
         else:
             self.title(f"MeSA 利用規約および免責事項 — {CURRENT_TERMS_DISPLAY_NAME}")
 
-        self.configure(fg_color="#f8f9fa")
+        self.configure(fg_color=ui_theme.BG_SURFACE_ALT)
         self.resizable(True, True)
         self.minsize(680, 580)
 
@@ -534,7 +544,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
         self.grid_columnconfigure(0, weight=1)
 
         # 1. 上部見出し
-        hdr_frame = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=0)
+        hdr_frame = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=0)
         hdr_frame.grid(row=0, column=0, sticky="ew")
 
         title_text = (
@@ -546,7 +556,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
             hdr_frame,
             text=title_text,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=15, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         ).pack(fill="x", padx=20, pady=(12, 2))
 
@@ -559,7 +569,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
             hdr_frame,
             text=lead_text,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#374151",
+            text_color=ui_theme.TEXT_SUBTITLE,
             anchor="w",
             wraplength=740,
             justify="left",
@@ -576,37 +586,42 @@ class TermsConsentDialog(ctk.CTkToplevel):
             banner_spec = (
                 "⚠️ 利用規約ファイル（docs/USER_TERMS_AND_DISCLAIMER.md）を確認できないため、同意操作を無効化しています。"
                 "配布フォルダの内容をご確認のうえ、必要に応じてアプリを再展開してください。",
-                "#fef2f2",
-                "#ef4444",
-                "#991b1b",
+                ui_theme.MD_QUOTE_WARN_BG,
+                ui_theme.TINT_RED_BORDER,
+                ui_theme.MD_QUOTE_WARN_FG,
             )
         elif view_only:
             if self.existing_consent and self.existing_consent.get("accepted"):
                 ver = self.existing_consent.get("version", CURRENT_TERMS_VERSION)
                 at = self.existing_consent.get("accepted_at", "不明")
-                banner_spec = (f"✓ 同意済み ｜ 同意版数: {ver} ｜ 同意日時: {at}", "#e8f5e9", "#81c784", "#1b5e20")
+                banner_spec = (
+                    f"✓ 同意済み ｜ 同意版数: {ver} ｜ 同意日時: {at}",
+                    ui_theme.ENV_PROD_BADGE_BG,
+                    ui_theme.ENV_PROD_BANNER_BORDER,
+                    ui_theme.ENV_PROD_BADGE_TEXT,
+                )
             else:
                 banner_spec = (
                     f"現行規約版数: {CURRENT_TERMS_DISPLAY_NAME} ({CURRENT_TERMS_VERSION})",
-                    "#e3f2fd",
-                    "#90caf9",
-                    "#0d47a1",
+                    ui_theme.TINT_BLUE_BG,
+                    ui_theme.TINT_BLUE_BORDER,
+                    ui_theme.TINT_BLUE_TEXT,
                 )
         elif reason == "version_mismatch":
             old_ver = self.existing_consent.get("version", "旧版") if self.existing_consent else "旧版"
             banner_spec = (
                 f"⚠️ 利用規約が改訂されました（前回同意版数: {old_ver} → 現行: {CURRENT_TERMS_VERSION}）。"
                 "継続してご利用いただくには、新しい内容をご確認のうえ再同意が必要です。",
-                "#fff8e1",
-                "#ffb300",
-                "#8d5600",
+                ui_theme.ENV_TEST_BADGE_BG,
+                ui_theme.ENV_TEST_BANNER_BORDER,
+                ui_theme.ENV_TEST_BADGE_TEXT,
             )
         elif reason in ("invalid", "not_accepted"):
             banner_spec = (
                 "⚠️ 前回の有効な同意記録が確認できなかったため、改めてご利用条件の確認をお願いいたします。",
-                "#fff8e1",
-                "#ffb300",
-                "#8d5600",
+                ui_theme.ENV_TEST_BADGE_BG,
+                ui_theme.ENV_TEST_BANNER_BORDER,
+                ui_theme.ENV_TEST_BADGE_TEXT,
             )
 
         self.banner_frame = None
@@ -620,9 +635,9 @@ class TermsConsentDialog(ctk.CTkToplevel):
             self,
             wrap="char",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13),
-            fg_color="#ffffff",
-            text_color="#1f2937",
-            border_color="#cbd5e1",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_HEADING,
+            border_color=ui_theme.BORDER_DEFAULT,
             border_width=1,
             corner_radius=6,
         )
@@ -647,16 +662,16 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 btn_row,
                 text=doc_caption,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-                text_color="#64748b",
+                text_color=ui_theme.TEXT_MUTED,
             ).pack(side="left")
             ctk.CTkButton(
                 btn_row,
                 text="閉じる",
                 width=130,
                 height=38,
-                fg_color="#1565c0",
-                hover_color="#0d47a1",
-                text_color="#ffffff",
+                fg_color=ui_theme.ACCENT_BLUE_DARK,
+                hover_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
                 command=self._on_close_only,
             ).pack(side="right")
@@ -668,9 +683,9 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 variable=self.chk_var,
                 command=self._on_toggle_agree,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
-                text_color="#6b7280" if self._terms_unavailable else "#111827",
-                fg_color="#1b5e20",
-                hover_color="#144817",
+                text_color=ui_theme.TEXT_MUTED if self._terms_unavailable else ui_theme.TEXT_HEADING,
+                fg_color=ui_theme.ACCENT_SUCCESS,
+                hover_color=ui_theme.ACCENT_SUCCESS_HOVER,
                 state="disabled" if self._terms_unavailable else "normal",
             )
             self.chk_agree.grid(row=0, column=0, sticky="w", pady=(2, 12))
@@ -683,10 +698,10 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 text="同意しない（終了）",
                 width=165,
                 height=40,
-                fg_color="#fafafa",
-                hover_color="#e5e7eb",
-                text_color="#374151",
-                border_color="#6b7280",
+                fg_color=ui_theme.BG_SURFACE_SUBTLE,
+                hover_color=ui_theme.BG_HOVER_NEUTRAL,
+                text_color=ui_theme.TEXT_SUBTITLE,
+                border_color=ui_theme.BORDER_DEFAULT,
                 border_width=1,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
                 command=self._on_decline,
@@ -698,9 +713,9 @@ class TermsConsentDialog(ctk.CTkToplevel):
                 text="同意して利用を開始する",
                 width=210,
                 height=40,
-                fg_color="#1b5e20",
-                hover_color="#144817",
-                text_color="#ffffff",
+                fg_color=ui_theme.ACCENT_SUCCESS,
+                hover_color=ui_theme.ACCENT_SUCCESS_HOVER,
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
                 state="disabled",
                 command=self._on_accept,
@@ -718,7 +733,7 @@ class TermsConsentDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
-    def _build_banner(self, container, text: str, bg: str, border: str, fg: str) -> None:
+    def _build_banner(self, container, text: str, bg: ui_theme.ColorToken, border: ui_theme.ColorToken, fg: ui_theme.ColorToken) -> None:
         box = ctk.CTkFrame(container, fg_color=bg, border_color=border, border_width=1, corner_radius=6)
         box.pack(fill="x", pady=(0, 2))
         ctk.CTkLabel(

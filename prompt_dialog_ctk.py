@@ -18,6 +18,7 @@ from config_manager import ConfigManager, AppSettingsStatus
 from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 
@@ -74,6 +75,7 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             self.logger.warning(f"Failed to load app settings: {get_safe_error_summary(e)}")
             self.app_settings = {"include_consultation_time": True}
 
+        self.configure(fg_color=ui_theme.BG_WINDOW)
         self.initial_include_time = bool(self.app_settings.get("include_consultation_time", True))
 
         # UI構築
@@ -91,19 +93,19 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             container,
             text="AIへ音声と同時に渡すプロンプトを編集します。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#455a64",
+            text_color=ui_theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
         )
         lbl_info.pack(fill="x", pady=(0, 6))
 
-        # 2. テキスト編集エリア (白背景・ダークボーダー・等幅/Meiryoフォント)
+        # 2. テキスト編集エリア
         self.text_instructions = ctk.CTkTextbox(
             container,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
             wrap="word",
@@ -120,9 +122,9 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             text="診察時間を記録の先頭に自動挿入する (例: 09:15〜09:22 [診察時間: 約7分])",
             variable=self.var_include_time,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
-            fg_color="#1976d2",
-            hover_color="#1565c0",
+            text_color=ui_theme.TEXT_PRIMARY,
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
             corner_radius=4,
         )
         self.chk_include_time.pack(fill="x", pady=(0, 12))
@@ -139,9 +141,9 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             left_btn_frame,
             text="💾 設定を保存",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_SAVE_GREEN,
+            hover_color=ui_theme.ACCENT_SAVE_GREEN_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             height=34,
             corner_radius=4,
             command=self.save_settings_in_place,
@@ -152,10 +154,10 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             left_btn_frame,
             text="↺ SOAP指示文を初期化",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#ef9a9a",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             height=34,
             corner_radius=4,
@@ -168,9 +170,9 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存して閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             height=34,
             corner_radius=4,
             command=self.save_and_close,
@@ -181,10 +183,10 @@ class PromptSettingsDialog(ctk.CTkToplevel):
             footer,
             text="保存せずに閉じる",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             height=34,
             corner_radius=4,

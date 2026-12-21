@@ -10,6 +10,7 @@ import tkinter.messagebox as native_messagebox
 from typing import Optional
 import customtkinter as ctk
 from app_paths import get_app_icon_path
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 HEADER_FONT_SIZE = 14
@@ -66,8 +67,8 @@ class CTKMessageBox(ctk.CTkToplevel):
         no_text: str = "いいえ",
         ok_text: str = "OK",
         header_text: Optional[str] = None,
-        btn_primary_color: Optional[str] = None,
-        btn_primary_hover: Optional[str] = None,
+        btn_primary_color: Optional[ui_theme.ColorToken] = None,
+        btn_primary_hover: Optional[ui_theme.ColorToken] = None,
     ):
         super().__init__(parent)
         self.result = False if dialog_type == "yes_no" else True
@@ -77,7 +78,7 @@ class CTKMessageBox(ctk.CTkToplevel):
         # タイトルと外観設定
         self.title(title)
         self.resizable(False, False)
-        self.configure(fg_color="#f8f9fa")
+        self.configure(fg_color=ui_theme.BG_SURFACE_ALT)
         icon_path = get_app_icon_path()
         if icon_path:
             try:
@@ -94,25 +95,25 @@ class CTKMessageBox(ctk.CTkToplevel):
 
         # アイコン・色・バッジの決定
         if icon_type == "error":
-            header_color = "#c62828"
+            header_color = ui_theme.TEXT_ERROR
             icon_badge = "❌"
-            def_btn_color = "#c62828"
-            def_btn_hover = "#b71c1c"
+            def_btn_color = ui_theme.ACCENT_DANGER
+            def_btn_hover = ui_theme.ACCENT_DANGER_HOVER
         elif icon_type == "warning":
-            header_color = "#d97706"
+            header_color = ui_theme.TEXT_WARNING
             icon_badge = "⚠️"
-            def_btn_color = "#d97706"
-            def_btn_hover = "#b45309"
+            def_btn_color = ui_theme.ACCENT_WARNING
+            def_btn_hover = ui_theme.ACCENT_WARNING_HOVER
         elif icon_type == "question":
-            header_color = "#1565c0"
+            header_color = ui_theme.TEXT_INFO
             icon_badge = "❓"
-            def_btn_color = "#1565c0"
-            def_btn_hover = "#0d47a1"
+            def_btn_color = ui_theme.ACCENT_BLUE_DARK
+            def_btn_hover = ui_theme.ACCENT_BLUE_DARK_HOVER
         else:
-            header_color = "#1b5e20"
+            header_color = ui_theme.TEXT_SUCCESS
             icon_badge = "ℹ️"
-            def_btn_color = "#1b5e20"
-            def_btn_hover = "#144817"
+            def_btn_color = ui_theme.ACCENT_SUCCESS
+            def_btn_hover = ui_theme.ACCENT_SUCCESS_HOVER
 
         btn_primary_color = btn_primary_color or def_btn_color
         btn_primary_hover = btn_primary_hover or def_btn_hover
@@ -134,7 +135,7 @@ class CTKMessageBox(ctk.CTkToplevel):
             self,
             text=message,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=BODY_FONT_SIZE, weight="normal"),
-            text_color="#1f2937",
+            text_color=ui_theme.TEXT_HEADING,
             justify="center" if len(message) < 80 else "left",
             wraplength=520,
         ).pack(padx=24, pady=(0, 16))
@@ -160,7 +161,7 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color="#ffffff",
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 width=120,
                 height=34,
                 command=on_yes,
@@ -170,9 +171,9 @@ class CTKMessageBox(ctk.CTkToplevel):
                 btn_frame,
                 text=no_text,
                 font=btn_font,
-                fg_color="#e5e7eb",
-                hover_color="#d1d5db",
-                text_color="#374151",
+                fg_color=ui_theme.BG_HOVER_NEUTRAL,
+                hover_color=ui_theme.BORDER_DEFAULT,
+                text_color=ui_theme.TEXT_SUBTITLE,
                 width=120,
                 height=34,
                 command=on_no,
@@ -189,7 +190,7 @@ class CTKMessageBox(ctk.CTkToplevel):
                 font=btn_font,
                 fg_color=btn_primary_color,
                 hover_color=btn_primary_hover,
-                text_color="#ffffff",
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 width=120,
                 height=34,
                 command=on_ok,
@@ -298,8 +299,8 @@ def ask_yes_no(
     no_text: str = "いいえ",
     header_text: Optional[str] = None,
     icon_type: str = "warning",
-    btn_primary_color: Optional[str] = None,
-    btn_primary_hover: Optional[str] = None,
+    btn_primary_color: Optional[ui_theme.ColorToken] = None,
+    btn_primary_hover: Optional[ui_theme.ColorToken] = None,
     **kwargs,
 ) -> bool:
     """確認モーダル (14pt太字見出し / 13pt本文 / Yu Gothic UI)"""
