@@ -39,7 +39,8 @@ import hashlib
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import tkinter.font as tkfont
-from typing import Optional
+from enum import Enum
+from typing import Optional, Union
 import numpy as np
 import sounddevice as sd
 import customtkinter as ctk
@@ -62,8 +63,7 @@ if sys.platform == "win32":
 
 from safe_wave_writer import SafeWaveWriter, RecordingStatus
 from audio_recorder import AudioRecorder, DeviceUnavailableError
-from opus_encoder import encode_wav_to_opus_safe
-from audio_processor import AudioProcessor, AudioSizeExceededError, AudioConversionError
+from audio_processor import AudioProcessor
 from ai_client import (
     AIClient,
     Profile,
@@ -99,7 +99,7 @@ from app_paths import (
     get_app_display_name,
 )
 from ime_helper import setup_ime_font
-from version import APP_VERSION, VAULT_SCHEMA_VERSION
+from version import APP_VERSION
 from key_vault_manager import (
     KeyringVaultManager,
     VaultStatus,
@@ -113,6 +113,29 @@ import ctk_messagebox
 # 旧版 MeSA v1.0.1-beta と同一のライトテーマをデフォルト採用
 ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
+
+
+def _is_test_automation_mode() -> bool:
+    """単体テスト・自動検証モード判定（PyInstaller 本番バイナリでは常に False）"""
+    if getattr(sys, "frozen", False):
+        return False
+    return ("unittest" in sys.modules) or bool(os.environ.get("MESA_TEST_MODE"))
+
+
+def _remove_file_with_retry(path: str, max_attempts: int = 5, base_delay: float = 0.05) -> bool:
+    """Windows Defender 等の一時ロック耐性を持たせたファイル削除ヘルパー"""
+    if not path or not os.path.exists(path):
+        return True
+    for attempt in range(max_attempts):
+        try:
+            os.remove(path)
+            return not os.path.exists(path)
+        except FileNotFoundError:
+            return True
+        except Exception:
+            if attempt + 1 < max_attempts:
+                time.sleep(base_delay * (attempt + 1))
+    return not os.path.exists(path)
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 
@@ -373,7 +396,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self._should_check_terms_on_startup = (
             bool(require_terms_consent)
             if require_terms_consent is not None
-            else (not ("unittest" in sys.modules or os.environ.get("MESA_TEST_MODE")))
+            else (not _is_test_automation_mode())
         )
         if self._should_check_terms_on_startup:
             self.withdraw()
@@ -585,7 +608,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self.on_close_requested)
 
         # Phase 2B: グローバルショートカット初期化（単体テスト実行時は OS 登録を抑止）
-        if not ("unittest" in sys.modules or os.environ.get("MESA_TEST_MODE")):
+        if not _is_test_automation_mode():
             self._init_global_hotkeys()
 
         if self._should_check_terms_on_startup:
@@ -1066,7 +1089,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
     def _show_startup_prod_warning_modal(self, remaining_prod: list[str]):
         """起動時の未処理本番録音警告（共通ダイアログ）"""
-        if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+        if _is_test_automation_mode():
             return
         ctk_messagebox.show_warning(
             "本番環境の残存音声検知",
@@ -1100,7 +1123,7 @@ class MeSAPrototypeApp(ctk.CTk):
         if reason == KeyringPendingReason.NONE:
             return
 
-        if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+        if _is_test_automation_mode():
             from unittest.mock import Mock
             if not isinstance(messagebox.askyesno, Mock) and not isinstance(messagebox.showerror, Mock):
                 return
@@ -1384,7 +1407,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.set_status(status_text, level="error")
 
-        if not force and ("unittest" in sys.modules or os.environ.get("MESA_TEST_MODE")):
+        if not force and _is_test_automation_mode():
             return
 
         ctk_messagebox.show_warning(
@@ -1400,7 +1423,7 @@ class MeSAPrototypeApp(ctk.CTk):
         起動時の利用規約同意状態を確認し、未同意・旧版数の場合は同意ダイアログを表示する (OB-UI-02)。
         設定ファイル破損・保存失敗・同意拒否時は False を返し、通常利用を許可しない (Fail-Closed)。
         """
-        if not force and ("unittest" in sys.modules or os.environ.get("MESA_TEST_MODE")):
+        if not force and _is_test_automation_mode():
             return True
 
         try:
@@ -2821,7 +2844,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
     def _show_connection_unverified_warning_modal(self, status: str, callback_on_proceed: callable, active_profile=None):
         """接続テスト未実施・失敗時の警告モーダル (3つの選択肢)"""
-        if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+        if _is_test_automation_mode():
             callback_on_proceed()
             return
 
@@ -2830,7 +2853,7 @@ class MeSAPrototypeApp(ctk.CTk):
         top.geometry("580x320")
         top.resizable(False, False)
         top.transient(self)
-        if not os.environ.get("MESA_TEST_MODE"):
+        if getattr(sys, "frozen", False) or not os.environ.get("MESA_TEST_MODE"):
             try:
                 top.grab_set()
             except Exception:
@@ -2878,12 +2901,14 @@ class MeSAPrototypeApp(ctk.CTk):
         def on_check_settings():
             top.grab_release()
             top.destroy()
-            self._open_profile_settings()
+            self._on_open_profile_dialog()
 
         def on_cancel():
             top.grab_release()
             top.destroy()
             self.set_status("録音中止: 接続設定確認のため録音を中止しました", level="warning")
+
+        top.protocol("WM_DELETE_WINDOW", on_cancel)
 
         def on_proceed_anyway():
             top.grab_release()
@@ -2929,7 +2954,7 @@ class MeSAPrototypeApp(ctk.CTk):
         ).pack(side="left", padx=6)
 
     def _show_error_dialog(self, title: str, message: str):
-        if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+        if _is_test_automation_mode():
             from unittest.mock import Mock
             if isinstance(messagebox.showerror, Mock):
                 messagebox.showerror(title, message)
@@ -2947,7 +2972,7 @@ class MeSAPrototypeApp(ctk.CTk):
         if self.config_manager and hasattr(self.config_manager, "load_profiles_with_status"):
             _, st, details = self.config_manager.load_profiles_with_status()
             profiles_status = st
-            profiles_err_detail = details.get("error", "")
+            profiles_err_detail = PrivacySanitizingFilter.sanitize_text(str(details.get("error", "")))
 
         if profiles_status not in ("ok", "legacy_valid"):
             msg_map = {
@@ -3260,18 +3285,20 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.set_status("録音開始に失敗しました (既に録音中)", level="error")
                 return
         except DeviceUnavailableError as e:
-            self.set_status(f"マイク接続エラー: {e}", level="error")
+            safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
+            self.set_status(f"マイク接続エラー: {safe_e}", level="error")
             self._show_error_dialog(
                 "マイク接続エラー",
-                f"設定されている録音マイクが見つかりません:\n{e}\n\n"
+                f"設定されている録音マイクが見つかりません:\n{safe_e}\n\n"
                 "USB接続を確認するか、「🎤 マイク設定」画面でマイクを選択してください。",
             )
             return
         except Exception as e:
-            self.set_status(f"マイクエラー: {e}", level="error")
+            safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
+            self.set_status(f"マイクエラー: {safe_e}", level="error")
             self._show_error_dialog(
                 "録音開始エラー",
-                f"録音マイクの初期化・開始に失敗しました:\n{e}",
+                f"録音マイクの初期化・開始に失敗しました:\n{safe_e}",
             )
             return
 
@@ -3312,7 +3339,8 @@ class MeSAPrototypeApp(ctk.CTk):
         try:
             result = self.recorder.stop_recording(status=RecordingStatus.COMPLETED)
         except Exception as e:
-            self.set_status(f"録音停止エラー: {e}", level="error")
+            safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
+            self.set_status(f"録音停止エラー: {safe_e}", level="error")
             result = None
 
         self.is_recording = False
@@ -3537,11 +3565,16 @@ class MeSAPrototypeApp(ctk.CTk):
                 self._record_map = {}
             self._record_map[entry] = target_file
             self._record_map[fname] = target_file
+            if env_tag == "PROD":
+                self._last_prod_count = getattr(self, "_last_prod_count", 0) + 1
+            elif env_tag == "TEST":
+                self._last_test_count = getattr(self, "_last_test_count", 0) + 1
             self.listbox.selection_clear(0, "end")
             self.listbox.selection_set(0)
             self.selected_record = entry
         elif hasattr(self, "refresh_records_list"):
             self.refresh_records_list()
+        self._sync_mini_gui()
 
         self.set_status(
             "⚠️ 録音中断: マイクの切断を検知しました。切断までの録音は確定保存されました。",
@@ -3584,6 +3617,8 @@ class MeSAPrototypeApp(ctk.CTk):
         def on_cancel():
             top.grab_release()
             top.destroy()
+
+        top.protocol("WM_DELETE_WINDOW", on_cancel)
 
         def on_discard():
             top.grab_release()
@@ -3799,7 +3834,8 @@ class MeSAPrototypeApp(ctk.CTk):
 
                 self._schedule_playback_poll()
             except Exception as e:
-                self.set_status(f"再生エラー: {e}", level="error")
+                safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
+                self.set_status(f"再生エラー: {safe_e}", level="error")
         else:
             self.set_status(f"ファイル未検出: {fname}", level="error")
             self._show_error_dialog(
@@ -3821,9 +3857,6 @@ class MeSAPrototypeApp(ctk.CTk):
             self.playback_after_id = None
 
         try:
-            if hasattr(self, "playback_after_id") and self.playback_after_id:
-                self.after_cancel(self.playback_after_id)
-                self.playback_after_id = None
             sd.stop()
         except Exception:
             pass
@@ -3895,15 +3928,11 @@ class MeSAPrototypeApp(ctk.CTk):
         del_success = False
         if os.path.exists(target_path):
             try:
-                os.remove(target_path)
-                del_success = not os.path.exists(target_path)
+                del_success = _remove_file_with_retry(target_path)
                 if del_success:
                     meta_path = os.path.splitext(target_path)[0] + ".meta"
                     if os.path.exists(meta_path):
-                        try:
-                            os.remove(meta_path)
-                        except Exception:
-                            pass
+                        _remove_file_with_retry(meta_path)
             except Exception as e:
                 del_success = False
                 self.logger.warning(f"録音ファイル手動削除失敗: {get_safe_error_summary(e)} ｜ 音声種別=MESA_RECORDING")
@@ -3924,6 +3953,12 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.lbl_playback_time.configure(text="00:00 / 00:00")
             self.playback_duration = 0.0
             self.playback_audio_data = None
+            env_tag = self.detect_env_from_filename(target_path, records_dir=self.records_dir)
+            if env_tag == "PROD":
+                self._last_prod_count = max(0, getattr(self, "_last_prod_count", 0) - 1)
+            elif env_tag == "TEST":
+                self._last_test_count = max(0, getattr(self, "_last_test_count", 0) - 1)
+            self._sync_mini_gui()
             self.set_status(f"削除完了: {target_item}", level="normal")
         else:
             self.set_status(f"⚠️ 削除失敗: 音声ファイルが使用中のため削除できませんでした", level="error")
@@ -3954,6 +3989,10 @@ class MeSAPrototypeApp(ctk.CTk):
             if hasattr(self, "seek_slider"):
                 self.seek_slider.configure(state="disabled")
             self.btn_copy.configure(state="disabled")
+            for btn in getattr(self, "settings_buttons", []):
+                btn.configure(state="disabled")
+            if hasattr(self, "btn_open_minigui"):
+                self.btn_open_minigui.configure(state="disabled")
         else:
             self.btn_cancel_send.grid_remove()
             self.btn_send_selected.grid(row=4, column=0, sticky="ew", padx=0, pady=3)
@@ -3971,6 +4010,10 @@ class MeSAPrototypeApp(ctk.CTk):
             if hasattr(self, "seek_slider"):
                 self.seek_slider.configure(state="normal")
             self.btn_copy.configure(state="normal")
+            for btn in getattr(self, "settings_buttons", []):
+                btn.configure(state="normal")
+            if hasattr(self, "btn_open_minigui"):
+                self.btn_open_minigui.configure(state="normal")
 
     def _on_cancel_send_clicked(self):
         """送信中止ボタン押下"""
@@ -4185,7 +4228,9 @@ class MeSAPrototypeApp(ctk.CTk):
 
     def _prompt_unsigned_consent(self, prov_status, snapshot_profile, fname) -> bool:
         """未署名音声の送信確認モーダルを表示（TEST環境）"""
-        if getattr(self, "auto_consent_unsigned", False) or os.environ.get("MESA_AUTO_CONSENT_UNSIGNED") == "1":
+        if getattr(self, "auto_consent_unsigned", False) or (
+            not getattr(sys, "frozen", False) and os.environ.get("MESA_AUTO_CONSENT_UNSIGNED") == "1"
+        ):
             return True
         if not getattr(sys, "frozen", False) and os.environ.get("MESA_RECORDS_DIR"):
             if hasattr(messagebox.askyesno, "assert_called") or hasattr(messagebox.askyesno, "return_value"):
@@ -4211,6 +4256,9 @@ class MeSAPrototypeApp(ctk.CTk):
         """マイク設定・動作テスト画面 (CustomTkinter版) をモーダル表示"""
         if self.is_recording:
             ctk_messagebox.show_warning("録音中の操作制限", "現在録音（診察）中です。設定を変更するには録音を停止してください。", parent=self)
+            return
+        if getattr(self, "is_sending", False):
+            ctk_messagebox.show_warning("送信中の操作制限", "現在AI送信中です。設定を変更するには送信の完了をお待ちください。", parent=self)
             return
         try:
             from mic_dialog_ctk import MicrophoneSettingsDialog
@@ -4244,6 +4292,9 @@ class MeSAPrototypeApp(ctk.CTk):
         """プロンプト設定画面 (CustomTkinter版) をモーダル表示"""
         if self.is_recording:
             ctk_messagebox.show_warning("録音中の操作制限", "現在録音（診察）中です。設定を変更するには録音を停止してください。", parent=self)
+            return
+        if getattr(self, "is_sending", False):
+            ctk_messagebox.show_warning("送信中の操作制限", "現在AI送信中です。設定を変更するには送信の完了をお待ちください。", parent=self)
             return
         try:
             from prompt_dialog_ctk import PromptSettingsDialog
@@ -4281,6 +4332,9 @@ class MeSAPrototypeApp(ctk.CTk):
         """その他設定・情報画面 (Phase 2B) をモーダル表示"""
         if self.is_recording:
             ctk_messagebox.show_warning("録音中の操作制限", "現在録音（診察）中です。設定を変更するには録音を停止してください。", parent=self)
+            return
+        if getattr(self, "is_sending", False):
+            ctk_messagebox.show_warning("送信中の操作制限", "現在AI送信中です。設定を変更するには送信の完了をお待ちください。", parent=self)
             return
         try:
             from other_settings_dialog_ctk import OtherSettingsDialog
@@ -4336,7 +4390,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
     def _apply_hotkey_preferences(self, prefs: dict):
         if self.hotkey_manager is None:
-            if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+            if _is_test_automation_mode():
                 return
             self.hotkey_manager = HotkeyManager()
         results = self.hotkey_manager.apply_enabled(
@@ -4378,8 +4432,20 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 pass
 
+    def _is_modal_grab_active(self) -> bool:
+        try:
+            grabbed = self.grab_current()
+            return grabbed is not None and grabbed is not self
+        except Exception:
+            return False
+
     def _toggle_record_from_hotkey(self):
-        if self._is_closing or getattr(self, "is_sending", False):
+        if (
+            self._is_closing
+            or getattr(self, "is_sending", False)
+            or getattr(self, "is_playing", False)
+            or self._is_modal_grab_active()
+        ):
             return
         if self.is_recording:
             self._on_record_stop()
@@ -4387,7 +4453,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self._on_record_start()
 
     def _toggle_mini_gui(self):
-        if self._is_closing:
+        if self._is_closing or getattr(self, "is_sending", False) or self._is_modal_grab_active():
             return
         if self.mini_gui is not None:
             self._restore_from_mini_gui()
@@ -4479,6 +4545,9 @@ class MeSAPrototypeApp(ctk.CTk):
         """音声認識補助辞書設定画面 (CustomTkinter版) をモーダル表示"""
         if self.is_recording:
             ctk_messagebox.show_warning("録音中の操作制限", "現在録音（診察）中です。設定を変更するには録音を停止してください。", parent=self)
+            return
+        if getattr(self, "is_sending", False):
+            ctk_messagebox.show_warning("送信中の操作制限", "現在AI送信中です。設定を変更するには送信の完了をお待ちください。", parent=self)
             return
         try:
             from dict_dialog_ctk import DictionarySettingsDialog
@@ -4750,15 +4819,17 @@ class MeSAPrototypeApp(ctk.CTk):
             return
 
         # 2-3. 音声ファイルのインメモリ出自検証
+        pending_recovered_promotion = None
         try:
             prov_status, prov_details = self.validator.validate_in_memory(
                 raw_bytes, filename=fname, is_external=snapshot_is_external
             )
         except Exception as pe:
             self.logger.warning(f"出自検証中にエラーが発生したため送信を拒否: {get_safe_error_summary(pe)}")
+            safe_pe = PrivacySanitizingFilter.sanitize_text(str(pe))
             ctk_messagebox.show_error(
                 "送信不可 (出自検証例外)",
-                f"音声データの検証中にエラーが発生しました:\n{pe}\n\n※元音声ファイルは保護されています。",
+                f"音声データの検証中にエラーが発生しました:\n{safe_pe}\n\n※元音声ファイルは保護されています。",
                 parent=self,
             )
             return
@@ -4772,7 +4843,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 ProvenanceStatus.UNSIGNED_UNKNOWN,
                 ProvenanceStatus.UNSIGNED_FAULT_RECORDING,
             ):
-                # RECOVERED_PROD の厳格な再検証
+                # RECOVERED_PROD の厳格な再検証（確定署名は全事前検証通過後に実施）
                 key_info = self._get_active_key_info() if hasattr(self, "_get_active_key_info") else None
                 rec_info = self.get_recovered_audio_info(snapshot_target_path, key_info=key_info)
                 lifecycle_st = self.get_recording_lifecycle_status(snapshot_target_path, key_info=key_info)
@@ -4784,8 +4855,9 @@ class MeSAPrototypeApp(ctk.CTk):
                 )
                 if is_valid_recovered_prod:
                     user_consented = True
+                    pending_recovered_promotion = ("PROD", key_info)
                     self.logger.info(
-                        f"[監査ログ] RECOVERED_PROD 送信許可 (明示同意・環境一致確認済み): ファイル={fname} ｜ 音声種別=RECOVERED_PROD"
+                        f"[監査ログ] RECOVERED_PROD 送信前検証通過 (確定署名保留): ファイル={fname} ｜ 音声種別=RECOVERED_PROD"
                     )
                 else:
                     self.logger.warning(
@@ -4861,8 +4933,9 @@ class MeSAPrototypeApp(ctk.CTk):
                 )
                 if is_valid_recovered_test:
                     user_consented = True
+                    pending_recovered_promotion = ("TEST", key_info)
                     self.logger.info(
-                        f"[監査ログ] RECOVERED_TEST 送信許可 (明示同意・環境一致確認済み): ファイル={fname} ｜ 音声種別=RECOVERED_TEST"
+                        f"[監査ログ] RECOVERED_TEST 送信前検証通過 (確定署名保留): ファイル={fname} ｜ 音声種別=RECOVERED_TEST"
                     )
                 else:
                     confirm = self._prompt_unsigned_consent(prov_status, snapshot_profile, fname)
@@ -4946,8 +5019,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 if ref:
                     try:
                         import keyring
-                        from app_paths import get_keyring_service_name
-                        has_key = bool(keyring.get_password(get_keyring_service_name(), ref))
+                        store = ProfileCredentialStore(keyring_module=keyring)
+                        ai_studio_key = store.get_account_secret(ref)
+                        if ai_studio_key:
+                            PrivacySanitizingFilter.register_secret(ai_studio_key)
+                        has_key = bool(ai_studio_key)
                     except Exception:
                         has_key = False
                 if not has_key:
@@ -5017,6 +5093,78 @@ class MeSAPrototypeApp(ctk.CTk):
                 )
                 self.set_status("送信が中止されました（元音声ファイルは保持されています）", level="normal")
                 return
+
+        # 2.6 正当な復旧音声 (RECOVERED_PROD / RECOVERED_TEST) の確定署名昇格
+        # 全事前検証通過後にのみ署名し、再読込・再検証が成功してからペア .meta を削除する (Fail-Closed)
+        if pending_recovered_promotion is not None:
+            rec_env_tag, rec_key_info = pending_recovered_promotion
+            expected_status = (
+                ProvenanceStatus.VERIFIED_PROD
+                if rec_env_tag == "PROD"
+                else ProvenanceStatus.VERIFIED_TEST
+            )
+            signed_ok = False
+            try:
+                signed_ok = bool(
+                    rec_key_info
+                    and SafeWaveWriter.sign_existing_wav_file(
+                        snapshot_target_path,
+                        env=snapshot_env,
+                        key_info=rec_key_info,
+                        rec_status=RecordingStatus.INTERRUPTED,
+                    )
+                )
+            except Exception as sign_err:
+                self.logger.warning(f"復旧音声の確定署名中に例外: {get_safe_error_summary(sign_err)}")
+                signed_ok = False
+
+            if not signed_ok:
+                self.logger.error(
+                    f"[監査ログ] 送信拒否 (復旧音声確定署名失敗): 環境={snapshot_env} ｜ 音声種別=RECOVERED_{rec_env_tag} ｜ APIリクエスト未実施"
+                )
+                ctk_messagebox.show_error(
+                    "送信不可 (復旧音声の確定署名エラー)",
+                    "復旧音声への署名確定に失敗したため、安全保護のため送信を中止しました。\n"
+                    "元の音声ファイルおよび復旧メタデータはそのまま保持されています。",
+                    parent=self,
+                )
+                return
+
+            try:
+                with open(snapshot_target_path, "rb") as rf:
+                    reloaded_bytes = rf.read()
+                recheck_status, recheck_details = self.validator.validate_in_memory(
+                    reloaded_bytes, filename=fname, is_external=snapshot_is_external
+                )
+            except Exception as recheck_err:
+                self.logger.error(f"復旧音声の再検証中に例外: {get_safe_error_summary(recheck_err)}")
+                ctk_messagebox.show_error(
+                    "送信不可 (復旧音声再検証エラー)",
+                    "署名確定後の音声データ再検証に失敗したため、送信を中止しました。\n"
+                    "元の音声ファイルは保持されています。",
+                    parent=self,
+                )
+                return
+
+            if recheck_status != expected_status:
+                self.logger.error(
+                    f"[監査ログ] 送信拒否 (復旧音声再検証不一致): expected={expected_status.value}, actual={getattr(recheck_status, 'value', str(recheck_status))} ｜ APIリクエスト未実施"
+                )
+                ctk_messagebox.show_error(
+                    "送信不可 (復旧音声再検証エラー)",
+                    f"署名確定後の音声データ検証に失敗しました（詳細: {recheck_details.get('reason', 'ステータス不一致')}）。\n"
+                    "安全保護のため送信を中止しました。",
+                    parent=self,
+                )
+                return
+
+            meta_path = os.path.splitext(snapshot_target_path)[0] + ".meta"
+            if os.path.exists(meta_path):
+                if not _remove_file_with_retry(meta_path):
+                    self.logger.warning("復旧音声の確定署名後にペア .meta の削除に失敗しました (音声本体は署名済み)")
+            self.logger.info(
+                f"[監査ログ] 復旧音声を確定署名して送信許可: ファイル={fname}, 昇格先={recheck_status.value}"
+            )
 
         # 3. UI 送信中状態への移行
         is_two_stage = is_two_stage_profile(snapshot_profile)
@@ -5452,16 +5600,22 @@ class MeSAPrototypeApp(ctk.CTk):
             if not raw_text:
                 self.logger.error(f"[監査ログ] 音声送信失敗: 送信先={endpoint}, エラー=AIから空の応答が返されました")
                 self.set_status("送信エラー: AI から空の応答が返されました (元音声は保持)", level="error")
+                ctk_messagebox.show_error(
+                    "AI通信・生成エラー",
+                    "AIモデルから空の応答が返されました。\n\n※元の録音データは安全に保持されています。",
+                    parent=self,
+                )
                 return
 
-            finish_reason = result.get("finish_reason")
-            if finish_reason != "STOP":
-                fail_reason = f"AI生成未完了 (finish_reason: {finish_reason})"
+            raw_finish_reason = result.get("finish_reason")
+            finish_reason = raw_finish_reason.value if isinstance(raw_finish_reason, Enum) else raw_finish_reason
+            if finish_reason not in ("STOP", "end_turn"):
+                fail_reason = f"AI生成未完了 (finish_reason: {raw_finish_reason})"
                 self.logger.error(f"[監査ログ] 音声送信中断: 送信先={endpoint}, 理由={fail_reason}")
                 self.set_status(f"送信失敗: {fail_reason} (元音声は保持されています)", level="error")
                 ctk_messagebox.show_error(
                     "AI通信・生成エラー",
-                    f"AIモデルの応答が完了しませんでした（finish_reason: {finish_reason}）。\n\n※元の録音データは安全に保持されています。",
+                    f"AIモデルの応答が完了しませんでした（finish_reason: {raw_finish_reason}）。\n\n※元の録音データは安全に保持されています。",
                     parent=self,
                 )
                 return
@@ -5528,14 +5682,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 del_success = False
                 if path and os.path.exists(path):
                     try:
-                        os.remove(path)
-                        meta_p = os.path.splitext(path)[0] + ".meta"
-                        if os.path.exists(meta_p):
-                            try:
-                                os.remove(meta_p)
-                            except Exception:
-                                pass
-                        del_success = not os.path.exists(path)
+                        del_success = _remove_file_with_retry(path)
+                        if del_success:
+                            meta_p = os.path.splitext(path)[0] + ".meta"
+                            if os.path.exists(meta_p):
+                                _remove_file_with_retry(meta_p)
                     except Exception as e:
                         del_success = False
                         self.logger.warning(f"音声ファイルの自動削除に失敗: {get_safe_error_summary(e)}")
@@ -5646,15 +5797,25 @@ class MeSAPrototypeApp(ctk.CTk):
         self.has_unsaved_soap = False
         self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color="#1b5e20")
         self.set_status("クリップボードにカルテ下書きをコピーしました", level="success")
-        self.after(
-            2000,
-            lambda: self.btn_copy.configure(
-                text="📋 クリップボードへコピー", fg_color="#2e7d32"
-            ),
-        )
+        old_after_id = getattr(self, "_copy_reset_after_id", None)
+        if old_after_id:
+            try:
+                self.after_cancel(old_after_id)
+            except Exception:
+                pass
+            self._copy_reset_after_id = None
 
-    def _on_dummy_settings(self):
-        self.set_status("各種設定画面", level="normal")
+        def _reset_copy_button():
+            self._copy_reset_after_id = None
+            if getattr(self, "_is_closing", False):
+                return
+            try:
+                if self.winfo_exists() and hasattr(self, "btn_copy") and self.btn_copy.winfo_exists():
+                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color="#2e7d32")
+            except Exception:
+                pass
+
+        self._copy_reset_after_id = self.after(2000, _reset_copy_button)
 
     # ------------------------------------------------------------------
     # 正常終了時処理 (PROD 残存音声確認モーダル & 未保存カルテ保護 & 録音中終了抑止)
@@ -5677,7 +5838,7 @@ class MeSAPrototypeApp(ctk.CTk):
             hasattr(self, "recorder") and self.recorder and getattr(self.recorder, "is_recording", False)
         )
         if is_rec and not getattr(self, "_recording_discard_confirmed", False):
-            if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+            if _is_test_automation_mode():
                 if hasattr(self, "recorder") and self.recorder and self.recorder.is_recording:
                     try:
                         self.recorder.stop_recording(status=RecordingStatus.UNKNOWN)
@@ -5709,9 +5870,13 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
 
         # 3. 残存 PROD 録音のクリーンアップ確認 (本番録音データが存在する場合は環境設定にかかわらず確認)
-        prod_recordings = self.get_remaining_prod_recordings()
+        try:
+            prod_recordings = self.get_remaining_prod_recordings()
+        except Exception as e:
+            self.logger.warning(f"残存PROD録音の取得に失敗しました: {get_safe_error_summary(e)}")
+            prod_recordings = []
         if len(prod_recordings) > 0:
-            if "unittest" in sys.modules or os.environ.get("MESA_TEST_MODE"):
+            if _is_test_automation_mode():
                 pass
             else:
                 self._show_prod_exit_cleanup_modal(prod_recordings)
@@ -5872,9 +6037,11 @@ class MeSAPrototypeApp(ctk.CTk):
             for p in prod_recordings:
                 try:
                     if os.path.exists(p):
-                        os.remove(p)
-                        if not os.path.exists(p):
+                        if _remove_file_with_retry(p):
                             purged += 1
+                            meta_p = os.path.splitext(p)[0] + ".meta"
+                            if os.path.exists(meta_p):
+                                _remove_file_with_retry(meta_p)
                         else:
                             failed += 1
                             failed_names.append(os.path.basename(p))
@@ -5981,6 +6148,14 @@ class MeSAPrototypeApp(ctk.CTk):
                 pass
             self.vu_after_id = None
 
+        copy_after_id = getattr(self, "_copy_reset_after_id", None)
+        if copy_after_id:
+            try:
+                self.after_cancel(copy_after_id)
+            except Exception:
+                pass
+            self._copy_reset_after_id = None
+
         self._unregister_hotkeys()
         if self.mini_gui is not None:
             try:
@@ -6006,7 +6181,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 pass
 
         self.logger.info("アプリ終了")
-        rem = self.get_remaining_prod_recordings()
+        try:
+            rem = self.get_remaining_prod_recordings()
+        except Exception as e:
+            self.logger.warning(f"終了時残存PROD録音確認に失敗しました: {get_safe_error_summary(e)}")
+            rem = []
         failed_count = exit_failed + len(rem)
         self.logger.info(f"終了時PROD音声パージ: 成功={exit_purged}件, 失敗={failed_count}件")
 
@@ -6019,7 +6198,20 @@ def run_prototype():
     if not acquired:
         logger = setup_logger()
         logger.warning(f"多重起動を検知したためプロセスを終了します (理由: {reason})")
-        ctk_messagebox.show_warning("多重起動エラー", "MeSA は既に起動しています。")
+        temp_root = None
+        try:
+            temp_root = ctk.CTk()
+            temp_root.withdraw()
+        except Exception:
+            temp_root = None
+        try:
+            ctk_messagebox.show_warning("多重起動エラー", "MeSA は既に起動しています。", parent=temp_root)
+        finally:
+            if temp_root is not None:
+                try:
+                    temp_root.destroy()
+                except Exception:
+                    pass
         return
     try:
         app = MeSAPrototypeApp(single_instance_locker=locker)

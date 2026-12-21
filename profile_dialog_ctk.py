@@ -42,7 +42,6 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 import ctk_messagebox as messagebox
-import tkinter.font as tkfont
 import customtkinter as ctk
 import keyring
 
@@ -164,12 +163,15 @@ def validate_gcloud_executable(path: str | None) -> bool:
         if os.path.basename(path).lower() != "gcloud.cmd":
             return False
         # バージョン確認: 生出力・生エラー文字列はキャプチャして破棄 (ログ保存・表示禁止)
-        proc = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
+        run_kwargs = {
+            "stdin": subprocess.DEVNULL,
+            "capture_output": True,
+            "timeout": 5,
+            "check": False,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run([path, "--version"], **run_kwargs)
         return proc.returncode == 0
     except Exception:
         return False
@@ -277,8 +279,17 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
             command=self._on_cancel,
         ).pack(side="right")
 
-        # モーダル制御 (テスト実行時は待機をスキップ)
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        # モーダル制御 (テスト実行時は待機をスキップ、本番バイナリでは常に強制)
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -294,11 +305,19 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
@@ -313,7 +332,8 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
         super().__init__(valid_parent)
         self.result = "CANCEL"
         self.status = status
-        self.error_detail = error_detail
+        safe_detail = PrivacySanitizingFilter.sanitize_text(str(error_detail or ""))
+        self.error_detail = safe_detail
         self.backup_path = backup_path
 
         if valid_parent:
@@ -353,7 +373,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             bname = os.path.basename(backup_path) if backup_path else "（退避ファイル未作成）"
             msg = (
                 "接続設定ファイル (profiles.dat) が破損しているため、正常に読み込めませんでした。\n"
-                f"詳細: {error_detail or 'ファイル構文不正'}\n\n"
+                f"詳細: {safe_detail or 'ファイル構文不正'}\n\n"
                 "原本データを保全するため、以下のバックアップファイルを作成・維持しています:\n"
                 f"  {bname}\n\n"
                 "新しいプロファイル設定を作成することで、MeSAの設定を再構築できます。\n"
@@ -363,7 +383,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             bname = os.path.basename(backup_path) if backup_path else "（退避ファイル未作成）"
             msg = (
                 "接続設定ファイル (profiles.dat) の復号に失敗しました。\n"
-                f"詳細: {error_detail or 'DPAPI復号処理失敗'}\n\n"
+                f"詳細: {safe_detail or 'DPAPI復号処理失敗'}\n\n"
                 "【重要 — ファイル自体の破損とは限りません】\n"
                 "本エラーは、異なるWindowsユーザーアカウントでの実行や、Windows資格情報環境の\n"
                 "変更によって発生することがあります。元のWindowsユーザー環境に戻すことで、\n"
@@ -445,7 +465,16 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 command=self._on_recreate,
             ).pack(side="right")
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -461,11 +490,19 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
@@ -553,7 +590,16 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             command=self._on_confirm,
         ).pack(side="right")
 
-        if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+        self.protocol("WM_DELETE_WINDOW", self._on_cancel)
+
+        self._prev_grab = None
+        if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
+            try:
+                prev = self.grab_current()
+                if prev is not None and prev is not self:
+                    self._prev_grab = prev
+            except Exception:
+                self._prev_grab = None
             try:
                 self.grab_set()
                 self.wait_window(self)
@@ -569,11 +615,19 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
         self._close()
 
     def _close(self):
+        prev_grab = getattr(self, "_prev_grab", None)
+        self._prev_grab = None
         try:
             self.grab_release()
         except Exception:
             pass
         self.destroy()
+        if prev_grab is not None:
+            try:
+                if prev_grab.winfo_exists():
+                    prev_grab.grab_set()
+            except Exception:
+                pass
 
 
 class ProfileSettingsDialog(ctk.CTkToplevel):
@@ -598,14 +652,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             except Exception:
                 pass
 
-        # モーダル設定
+        # モーダル設定 (復旧ダイアログ表示時の背後白ウィンドウ防止のためロード完了まで非表示)
         self.transient(parent)
-        self.grab_set()
+        try:
+            self.withdraw()
+        except Exception:
+            pass
 
         # プロファイルデータの読み込みと復旧チェック
         if not self._load_profiles_with_recovery():
-            self.withdraw()
-            self.grab_release()
+            try:
+                self.grab_release()
+            except Exception:
+                pass
             self.destroy()
             if hasattr(self.parent, "status_label"):
                 try:
@@ -616,6 +675,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     pass
             return
 
+        try:
+            self.deiconify()
+        except Exception:
+            pass
+        self.grab_set()
+
         if not self.profiles:
             self._create_default_profile_list()
 
@@ -623,7 +688,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.initial_profiles_json = json.dumps(self.profiles, sort_keys=True)
         self.pending_api_keys = {}  # credential_ref -> new_plain_key
         self.pending_delete_credentials = set()  # credential_refs to delete on commit
+        self._is_closing = False
         self._is_testing = False
+        self._active_test_id = None
+        self._active_test_profile_id = None
         self._is_adc_running = False
         self.test_queue = queue.Queue()
         self.test_after_id = None
@@ -656,7 +724,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     )
                 except Exception:
                     pass
-            if not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules:
+            if getattr(sys, "frozen", False) or (not os.environ.get("MESA_TEST_MODE") and "unittest" not in sys.modules):
                 self.after(100, _show_recreated_notice)
 
     def _load_profiles_with_recovery(self) -> bool:
@@ -760,16 +828,17 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     pass
                 return True
             except Exception as exc:
+                safe_exc = PrivacySanitizingFilter.sanitize_text(str(exc))
                 messagebox.showerror(
                     "新規作成エラー",
-                    f"プロファイル設定の新規作成に失敗しました:\n{exc}\n\n※原本ファイルおよび退避ファイルは保全されています。",
+                    f"プロファイル設定の新規作成に失敗しました:\n{safe_exc}\n\n※原本ファイルおよび退避ファイルは保全されています。",
                     parent=self.parent or self,
                 )
                 return False
 
         if status == "io_error":
             # IO_ERROR: ファイルアクセス・権限障害 (新規作成禁止)
-            err = details.get("error", "I/Oエラー")
+            err = PrivacySanitizingFilter.sanitize_text(str(details.get("error", "I/Oエラー")))
             msg = (
                 "【ファイルアクセスエラー】\n\n"
                 "接続設定ファイル (profiles.dat) へのアクセスに失敗しました。\n\n"
@@ -787,7 +856,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             return False
 
         if status == "region_violation":
-            err = details.get("message") or details.get("error") or "本番環境で国内（東京/大阪）以外のリージョンが指定されています。"
+            err = PrivacySanitizingFilter.sanitize_text(
+                str(details.get("message") or details.get("error") or "本番環境で国内（東京/大阪）以外のリージョンが指定されています。")
+            )
             ans = messagebox.askyesno(
                 "設定ファイル異常",
                 f"接続設定ファイル (profiles.dat) に異常または破損が検知されたため読み込めません。\n\n"
@@ -2009,6 +2080,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         text = self.edit_apikey.get().strip()
 
         if text:
+            PrivacySanitizingFilter.register_secret(text)
             self.pending_api_keys[ref] = text
             p["api_verification_status"] = "unverified"
             if "last_latency" in p:
@@ -2019,7 +2091,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             saved_key = None
             if ref:
                 try:
-                    saved_key = keyring.get_password(get_keyring_service_name(), ref)
+                    saved_key = ProfileCredentialStore(keyring_module=keyring).get_account_secret(ref)
                 except Exception:
                     pass
             if not saved_key:
@@ -2579,7 +2651,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("プロファイル未選択", "複製するプロファイルを選択してください。")
+            messagebox.showwarning("プロファイル未選択", "複製するプロファイルを選択してください。", parent=self)
             return
         source = self.profiles[idx]
         new_id = uuid.uuid4().hex[:8]
@@ -2629,7 +2701,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
     def delete_profile(self):
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("削除対象未選択", "削除するプロファイルを選択してください。")
+            messagebox.showwarning("削除対象未選択", "削除するプロファイルを選択してください。", parent=self)
             return
         p = self.profiles[idx]
         name = p.get("name", "")
@@ -2637,12 +2709,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         if not messagebox.askyesno(
             "削除確認",
             f"プロファイル「{name}」を削除しますか？\n（設定保存時に資格情報も破棄されます）",
+            parent=self,
         ):
             return
 
         was_active = bool(p.get("is_active"))
         ref = p.get("credential_ref")
-        was_two_stage = is_two_stage_profile(p)
         self.profiles.pop(idx)
 
         # アクティブプロファイル削除時の挙動: 残存プロファイルを自動アクティブ化せず、全プロファイルを非アクティブにする
@@ -2651,17 +2723,15 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 rem_p["is_active"] = False
 
         # 資格情報安全保護: 他のプロファイルが同じ credential_ref を参照していないか確認
+        # プロバイダー切替直後の削除でも残留しないよう PRIMARY / STT / LLM 全スロットを削除キューへ投入
         remaining_refs = {other_p.get("credential_ref") for other_p in self.profiles if other_p.get("credential_ref")}
         if ref and ref not in remaining_refs:
-            if was_two_stage:
-                for slot in (CredentialSlot.STT, CredentialSlot.LLM):
-                    acct = ProfileCredentialStore.account_name(ref, slot)
-                    self.pending_delete_credentials.add(acct)
-                    self.pending_api_keys.pop(acct, None)
-            else:
-                self.pending_delete_credentials.add(ref)
-                if ref in self.pending_api_keys:
-                    del self.pending_api_keys[ref]
+            self.pending_delete_credentials.add(ref)
+            self.pending_api_keys.pop(ref, None)
+            for slot in (CredentialSlot.STT, CredentialSlot.LLM):
+                acct = ProfileCredentialStore.account_name(ref, slot)
+                self.pending_delete_credentials.add(acct)
+                self.pending_api_keys.pop(acct, None)
 
         new_idx = min(idx, len(self.profiles) - 1) if self.profiles else None
         self._refresh_profile_list(selected_row=new_idx)
@@ -2670,7 +2740,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("接続先未選択", "使用する接続先プロファイルを選択してください。")
+            messagebox.showwarning("接続先未選択", "使用する接続先プロファイルを選択してください。", parent=self)
             return
         for i, p in enumerate(self.profiles):
             p["is_active"] = (i == idx)
@@ -3028,25 +3098,45 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         try:
             saved_profiles = None
+            loader_failed = False
             if hasattr(cfg, "load_profiles_with_status"):
                 try:
                     res = cfg.load_profiles_with_status()
-                    if isinstance(res, tuple) and len(res) >= 2 and isinstance(res[0], list):
-                        p_status = res[1]
-                        if p_status == "normal" or (hasattr(cfg, "is_profiles_save_permitted") and cfg.is_profiles_save_permitted()):
-                            saved_profiles = copy.deepcopy(res[0])
+                    if isinstance(res, tuple) and len(res) >= 2:
+                        p_data, p_status = res[0], res[1]
+                        if isinstance(p_data, list) and (
+                            p_status in ("ok", "legacy_valid", "normal")
+                            or (
+                                hasattr(cfg, "is_profiles_save_permitted")
+                                and cfg.is_profiles_save_permitted()
+                            )
+                        ):
+                            saved_profiles = copy.deepcopy(p_data)
+                        else:
+                            loader_failed = True
                 except Exception:
+                    loader_failed = True
                     saved_profiles = None
 
-            if saved_profiles is None and hasattr(cfg, "load_profiles"):
+            if not loader_failed and saved_profiles is None and hasattr(cfg, "load_profiles"):
                 try:
                     res = cfg.load_profiles()
                     if isinstance(res, list):
                         saved_profiles = copy.deepcopy(res)
                 except Exception:
+                    loader_failed = True
                     saved_profiles = None
 
-            # モック環境等で load_profiles が未定義・空の場合のフォールバック
+            # 読込メソッドが存在して失敗／不正ステータスを返した場合は Fail-Closed で保存中止 (ISSUE-A04 保護)
+            if loader_failed:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.warning(
+                        "[ISSUE-A04 Fail-Closed] ディスク上の profiles.dat 再読込に失敗したため、ADC認証状態の限定保存を中止しました"
+                    )
+                return False
+
+            # 未構成モック環境（読込メソッド未定義または未設定のモック戻り値）のみフォールバック
             if saved_profiles is None:
                 saved_profiles = copy.deepcopy(self.profiles)
 
@@ -3120,6 +3210,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         return None, "CANCEL"
 
+    def _is_widget_alive(self) -> bool:
+        if getattr(self, "_is_closing", False):
+            return False
+        if not hasattr(self, "tk"):
+            return True
+        try:
+            return bool(self.winfo_exists())
+        except Exception:
+            return False
+
     def _run_adc_command_async(
         self,
         cmd_args: list[str],
@@ -3144,10 +3244,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             except Exception:
                 exit_code = -1
 
+            if not self._is_widget_alive():
+                return
             try:
                 self.after(0, self._on_adc_command_completed, action, exit_code, target_profile_id)
-            except Exception:
-                self._on_adc_command_completed(action, exit_code, target_profile_id)
+            except Exception as sched_err:
+                logger = getattr(self, "logger", None)
+                if logger:
+                    logger.warning(
+                        f"ADCコマンド完了コールバックのスケジュールをスキップしました (dialog closed/unavailable): {type(sched_err).__name__}"
+                    )
 
         th = threading.Thread(target=worker, daemon=True)
         th.start()
@@ -3169,6 +3275,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
     def _on_adc_command_completed(self, action: str, exit_code: int, target_profile_id: str | None = None):
         """ADCコマンド完了コールバック (UIスレッド)"""
         self._is_adc_running = False
+        if getattr(self, "_is_closing", False):
+            return
         self._set_adc_ui_state(running=False)
 
         # 対象プロファイルIDのフォールバック解決 (未指定時は現在インデックスから特定)
@@ -3377,9 +3485,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._sync_form_into_current_profile()
         idx = self._get_selected_index()
         if idx is None or idx < 0 or idx >= len(self.profiles):
-            messagebox.showwarning("テスト対象未選択", "テストするプロファイルを選択してください。")
+            messagebox.showwarning("テスト対象未選択", "テストするプロファイルを選択してください。", parent=self)
             return
         p = self.profiles[idx]
+        target_profile_id = p.get("id")
+        worker_profile = copy.deepcopy(p)
 
         prov = p.get("provider", "google_ai_studio")
         env = p.get("environment", "TEST")
@@ -3393,7 +3503,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             saved_key = None
             if not entered_key and ref:
                 try:
-                    saved_key = keyring.get_password(get_keyring_service_name(), ref)
+                    saved_key = ProfileCredentialStore(keyring_module=keyring).get_account_secret(ref)
                 except Exception:
                     pass
             test_key = entered_key or saved_key
@@ -3401,16 +3511,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 messagebox.showerror(
                     "接続テストエラー",
                     "APIキーが設定されていません。APIキーを入力してからテストしてください。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "unset"
                 self._update_status_display_for_current()
                 return
+            PrivacySanitizingFilter.register_secret(test_key)
 
         elif prov == "vertex_ai":
             if not p.get("project_id"):
                 messagebox.showerror(
                     "接続テストエラー",
                     "Vertex AI では GCPプロジェクトID の入力が必須です。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3448,6 +3561,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     "接続テストエラー",
                     f"{' および '.join(missing_labels)} が設定されていません。\n"
                     "両方のAPIキーを入力してから接続テストを実行してください。",
+                    parent=self,
                 )
                 p["api_verification_status"] = "unset"
                 self._update_status_display_for_current()
@@ -3457,6 +3571,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 messagebox.showerror(
                     "接続テストエラー",
                     f"AmiVoice + Amazon Bedrock のリージョンは東京 (ap-northeast-1) 固定です。指定値: {p.get('region')}",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3467,6 +3582,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     "接続テストエラー",
                     "Amazon Bedrock のモデルは国内推論プロファイル（jp. で始まるモデルID）のみ許可されています。\n"
                     f"指定値: {p.get('model')}",
+                    parent=self,
                 )
                 p["api_verification_status"] = "failed"
                 self._update_status_display_for_current()
@@ -3479,17 +3595,18 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._is_testing = True
         self._test_start_time = time.perf_counter()
         self._active_test_id = uuid.uuid4().hex
+        self._active_test_profile_id = target_profile_id
         current_test_id = self._active_test_id
         self.btn_conn_test.configure(state="disabled", text="テスト中...")
         self.lbl_api_status.configure(text="⏳ 接続テスト実行中...", text_color="#1565c0")
-        self._log_diagnostic_event("CONN_TEST_START", p)
+        self._log_diagnostic_event("CONN_TEST_START", worker_profile)
 
         def test_worker():
             result = None
             start_t = None
             try:
                 start_t = time.perf_counter()
-                test_profile = Profile(**p)
+                test_profile = Profile(**worker_profile)
                 # 20秒 (20000ms) の HTTP タイムアウトを指定
                 if prov == "google_ai_studio" and entered_key:
                     client = AIClient(test_profile, api_key=entered_key, timeout_ms=20000)
@@ -3534,27 +3651,29 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     except Exception:
                         pass
             finally:
-                self.test_queue.put((result, p, idx, current_test_id))
+                self.test_queue.put((result, worker_profile, target_profile_id, current_test_id))
 
         threading.Thread(target=test_worker, daemon=True).start()
         self._poll_test_queue()
 
     def _poll_test_queue(self):
+        if not self._is_widget_alive():
+            return
         try:
             while True:
                 item = self.test_queue.get_nowait()
                 if len(item) == 4:
-                    (result, p, idx, test_id) = item
+                    (result, p, ref_id_or_idx, test_id) = item
                     if test_id != getattr(self, "_active_test_id", None):
                         self._log_diagnostic_event("CONN_TEST_LATE_RESPONSE_DROPPED", p, result=result)
                         continue
                 else:
-                    (result, p, idx) = item
-                self._on_test_finished(result, p, idx)
+                    (result, p, ref_id_or_idx) = item
+                self._on_test_finished(result, p, ref_id_or_idx)
         except queue.Empty:
             pass
 
-        if self._is_testing:
+        if self._is_testing and not getattr(self, "_is_closing", False):
             # 20秒セーフティ・タイムアウト判定 (UI層)
             if hasattr(self, "_test_start_time") and (time.perf_counter() - self._test_start_time > 20.0):
                 self._handle_test_timeout()
@@ -3562,17 +3681,25 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.test_after_id = self.after(50, self._poll_test_queue)
 
     def _handle_test_timeout(self):
+        target_pid = getattr(self, "_active_test_profile_id", None)
         self._is_testing = False
         self._active_test_id = None
+        self._active_test_profile_id = None
+        if getattr(self, "_is_closing", False):
+            return
         self.btn_conn_test.configure(state="normal", text="接続テスト")
 
-        idx = self._get_selected_index()
+        idx = None
+        if target_pid:
+            idx = next((i for i, item in enumerate(self.profiles) if item.get("id") == target_pid), None)
+        else:
+            idx = self._get_selected_index()
         if idx is not None and 0 <= idx < len(self.profiles):
             p = self.profiles[idx]
             p["api_verification_status"] = "failed"
             if "last_latency" in p:
                 del p["last_latency"]
-            self._refresh_profile_list(selected_row=idx)
+            self._refresh_profile_list(selected_row=self._get_selected_index())
             self._log_diagnostic_event("CONN_TEST_UI_TIMEOUT", p)
 
         self._show_connection_result_dialog(
@@ -3588,16 +3715,44 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         else:
             messagebox.showerror(title, message, parent=self, ok_text="閉じる")
 
-    def _on_test_finished(self, result: dict, profile_dict: dict, profile_idx: int):
+    def _on_test_finished(self, result: dict, profile_dict: dict, profile_idx):
         self._is_testing = False
         self._active_test_id = None
+        self._active_test_profile_id = None
+        if getattr(self, "_is_closing", False):
+            return
         self.btn_conn_test.configure(state="normal", text="接続テスト")
 
+        # 対象プロファイルを ID ベースで解決（テスト中に切替・削除された場合の誤更新防止）
+        profiles_list = getattr(self, "profiles", None)
+        if isinstance(profiles_list, list):
+            target_id = profile_idx if isinstance(profile_idx, str) else profile_dict.get("id")
+            target_idx = None
+            if target_id:
+                target_idx = next((i for i, item in enumerate(profiles_list) if item.get("id") == target_id), None)
+            elif isinstance(profile_idx, int) and 0 <= profile_idx < len(profiles_list):
+                target_idx = profile_idx
+
+            if target_idx is None:
+                # テスト中に対象プロファイルが削除された場合は他プロファイルを汚さず安全中断
+                self._log_diagnostic_event("CONN_TEST_TARGET_REMOVED", profile_dict, result=result)
+                return
+
+            target_profile = profiles_list[target_idx]
+            try:
+                selected_now = self._get_selected_index()
+            except Exception:
+                selected_now = None
+            refresh_row = selected_now if selected_now is not None and 0 <= selected_now < len(profiles_list) else target_idx
+        else:
+            target_profile = profile_dict
+            refresh_row = profile_idx if isinstance(profile_idx, int) else 0
+
         if result and result.get("success"):
-            profile_dict["api_verification_status"] = "verified"
+            target_profile["api_verification_status"] = "verified"
             elapsed_sec = result.get("elapsed", 0.0)
             elapsed_str = f"{elapsed_sec:.2f}秒"
-            profile_dict["last_latency"] = elapsed_str
+            target_profile["last_latency"] = elapsed_str
 
             has_match_info = "model_match_status" in result or "actual_model" in result
             actual_model = result.get("actual_model")
@@ -3605,27 +3760,27 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if has_match_info:
                 if not match_status:
                     match_status = "match" if actual_model else "unconfirmed"
-                profile_dict["last_actual_model"] = actual_model or "実処理モデル未確認"
-                profile_dict["model_match_status"] = match_status
+                target_profile["last_actual_model"] = actual_model or "実処理モデル未確認"
+                target_profile["model_match_status"] = match_status
             else:
-                profile_dict["last_actual_model"] = ""
-                profile_dict["model_match_status"] = ""
+                target_profile["last_actual_model"] = ""
+                target_profile["model_match_status"] = ""
 
-            self._refresh_profile_list(selected_row=profile_idx)
+            self._refresh_profile_list(selected_row=refresh_row)
 
-            env_disp = "本番環境" if profile_dict.get("environment") == "PRODUCTION" else "テスト環境"
-            prov_id = profile_dict.get("provider")
+            env_disp = "本番環境" if target_profile.get("environment") == "PRODUCTION" else "テスト環境"
+            prov_id = target_profile.get("provider")
             if prov_id == "amivoice_bedrock":
                 prov_disp = "AmiVoice (nolog) + Amazon Bedrock"
             elif prov_id == "vertex_ai":
                 prov_disp = "Vertex AI"
             else:
                 prov_disp = "Google AI Studio"
-            model_disp = profile_dict.get("model", "")
+            model_disp = target_profile.get("model", "")
             elapsed_ms = int(elapsed_sec * 1000)
             elapsed_disp = f"{elapsed_ms}ms"
 
-            self._log_diagnostic_event("CONN_TEST_SUCCESS", profile_dict, result=result)
+            self._log_diagnostic_event("CONN_TEST_SUCCESS", target_profile, result=result)
 
             if has_match_info:
                 actual_disp = actual_model if actual_model else "実処理モデル未確認"
@@ -3659,17 +3814,17 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 is_success=True,
             )
         else:
-            profile_dict["api_verification_status"] = "failed"
-            profile_dict["last_actual_model"] = ""
-            profile_dict["model_match_status"] = ""
-            if "last_latency" in profile_dict:
-                del profile_dict["last_latency"]
-            self._refresh_profile_list(selected_row=profile_idx)
-            self._log_diagnostic_event("CONN_TEST_FAIL", profile_dict, result=result)
+            target_profile["api_verification_status"] = "failed"
+            target_profile["last_actual_model"] = ""
+            target_profile["model_match_status"] = ""
+            if "last_latency" in target_profile:
+                del target_profile["last_latency"]
+            self._refresh_profile_list(selected_row=refresh_row)
+            self._log_diagnostic_event("CONN_TEST_FAIL", target_profile, result=result)
             err_msg = result.get("message", "接続エラー") if result else "不明なエラー"
             err_det = mask_sensitive_text(result.get("detail", "") if result else "")
             if (
-                profile_dict.get("provider") == "vertex_ai"
+                target_profile.get("provider") == "vertex_ai"
                 and result
                 and result.get("status_code") == 401
                 and "再認証" not in err_det
@@ -3677,7 +3832,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 err_det = (
                     f"{err_det}\n\n{format_adc_reauth_guidance('test')}"
                     if err_det
-                    else format_adc_reauth_guidance("test")
+                    else format_adc_reauth_guidance('test')
                 )
             status_code = result.get("status_code") if isinstance(result, dict) else None
             err_code = result.get("error_code") if isinstance(result, dict) else None
@@ -3688,7 +3843,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 or "Timeout" in err_type
             )
             if status_code == 503:
-                if profile_dict.get("provider") == "amivoice_bedrock":
+                if target_profile.get("provider") == "amivoice_bedrock":
                     lead_line = "接続テストに失敗しました（クラウドAI側の混雑により一時的に接続できません）。\n"
                 else:
                     lead_line = "接続テストに失敗しました（Google 側の混雑により一時的に接続できません）。\n"
@@ -3731,7 +3886,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 f"アクティブなプロファイルが複数存在します ({active_count}件)。有効にできるプロファイルは最大1件です。"
             )
 
-        # (2) PRODリージョン国内制限等の厳格検証
+        # (2) PRODリージョン国内制限等の厳格検証 (config_manager.py と一貫した許可ホワイトリスト)
         for p in self.profiles:
             if p.get("environment") == "PRODUCTION":
                 prov = p.get("provider", "vertex_ai")
@@ -3742,15 +3897,19 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                             f"本番環境(PRODUCTION)の AmiVoice + Amazon Bedrock のRegionは東京(ap-northeast-1)のみ許可されています。\n指定値: {reg}"
                         )
                     model_val = str(p.get("model") or "").strip()
-                    if model_val and not model_val.startswith("jp."):
+                    if not model_val or not model_val.startswith("jp."):
                         raise ValueError(
                             f"本番環境(PRODUCTION)の Amazon Bedrock モデルは国内推論プロファイル (jp.*) のみ許可されています。\n指定値: {model_val}"
                         )
-                else:
+                elif prov == "vertex_ai":
                     if reg not in ("asia-northeast1", "asia-northeast2"):
                         raise ValueError(
                             f"本番環境(PRODUCTION)のRegionは国内(東京/大阪)のみ許可されています。\n指定値: {reg}"
                         )
+                else:
+                    raise ValueError(
+                        f"本番環境(PRODUCTION)で許可されていないプロバイダーが指定されています。\n指定値: {prov}"
+                    )
 
         # 1. APIキー変更時のKeyring credential_ref 再割り当て & ロールバック準備
         # 既存プロファイルのcredential_refに紐づくKeyringパスワードを上書きすると、
@@ -3870,13 +4029,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.STT))
             remaining_accounts.add(ProfileCredentialStore.account_name(r, CredentialSlot.LLM))
 
-        for _, old_ref, _, was_two_stage in ref_reassignments:
+        for _, old_ref, _, _ in ref_reassignments:
             if old_ref and old_ref not in remaining_refs:
-                if was_two_stage:
-                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT))
-                    self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM))
-                else:
-                    self.pending_delete_credentials.add(old_ref)
+                self.pending_delete_credentials.add(old_ref)
+                self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.STT))
+                self.pending_delete_credentials.add(ProfileCredentialStore.account_name(old_ref, CredentialSlot.LLM))
 
         # (2) keyring 削除キューの適用 (残存プロファイルで参照中の ref / account は保護; 分割チャンクも一括削除)
         logger = getattr(self, "logger", None) or setup_logger()
@@ -3896,6 +4053,25 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             active_p = next((p for p in self.profiles if p.get("is_active")), None)
             self.on_profile_activated(active_p)
 
+    def _close(self):
+        """接続テストタイマー停止・フラグ無効化・グラブ解放・破棄の共通終了処理"""
+        self._is_closing = True
+        self._is_testing = False
+        self._active_test_id = None
+        self._active_test_profile_id = None
+        timer_id = getattr(self, "test_after_id", None)
+        if timer_id:
+            try:
+                self.after_cancel(timer_id)
+            except Exception:
+                pass
+            self.test_after_id = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
+
     def save_settings_in_place(self):
         """ダイアログを閉じずに現在の設定を保存"""
         try:
@@ -3905,18 +4081,20 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             messagebox.showinfo(
                 "保存完了",
                 "接続プロファイルの設定を保存しました。そのままテストや編集を継続できます。",
+                parent=self,
             )
         except Exception as e:
-            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
 
     def save_and_close(self):
         """設定を保存してダイアログを閉じる"""
         try:
             self._commit_storage()
-            self.grab_release()
-            self.destroy()
+            self._close()
         except Exception as e:
-            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{e}")
+            safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+            messagebox.showerror("保存エラー", f"設定の保存中にエラーが発生しました:\n{safe_err}", parent=self)
 
     def on_cancel_and_close(self):
         """保存せずに閉じる（変更がある場合は破棄確認）"""
@@ -3931,8 +4109,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if not messagebox.askyesno(
                 "変更の破棄確認",
                 "編集中のプロファイル設定やAPIキーの変更が保存されていません。\n変更を破棄して画面を閉じますか？",
+                parent=self,
             ):
                 return
 
-        self.grab_release()
-        self.destroy()
+        self._close()
