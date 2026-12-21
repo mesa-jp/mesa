@@ -58,6 +58,7 @@ from ai_client import (
 )
 from app_paths import get_keyring_service_name, get_app_icon_path
 from ime_helper import setup_ime_font
+import ui_theme
 from app_logger import PrivacySanitizingFilter, setup_logger
 from config_manager import (
     DEFAULT_TEST_MODEL,
@@ -223,6 +224,7 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
         self.title("Google Cloud CLI 未検出")
         self.geometry("500x200")
         self.resizable(False, False)
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         if parent:
             try:
@@ -240,7 +242,7 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
                  "未インストール、またはPATHが設定されていない可能性があります。\n"
                  "インストール後にMeSAを再起動してください。",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=460,
         ).pack(anchor="w", pady=(0, 10))
@@ -254,10 +256,10 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
             text="インストール手順を開く",
             width=160,
             height=32,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#1565c0",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
@@ -269,10 +271,10 @@ class GCloudNotFoundDialog(ctk.CTkToplevel):
             text="キャンセル",
             width=90,
             height=32,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -350,15 +352,15 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             self.geometry("570x370")
 
         self.resizable(False, False)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # コンテンツフレーム
-        content_frame = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=6, border_color="#e0e0e0", border_width=1)
+        content_frame = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=6, border_color=ui_theme.BORDER_SUBTLE, border_width=1)
         content_frame.pack(fill="both", expand=True, padx=16, pady=(16, 12))
 
         # アイコン・タイトルヘッダ
         header_text = "【プロファイル設定ファイル破損検知】" if status == "corrupt" else "【DPAPI復号エラー — 実行環境をご確認ください】"
-        header_color = "#d32f2f" if status == "corrupt" else "#e65100"
+        header_color = ui_theme.TEXT_ERROR if status == "corrupt" else ui_theme.REC_BTN_UNAVAILABLE_TEXT
 
         ctk.CTkLabel(
             content_frame,
@@ -397,7 +399,7 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
             content_frame,
             text=msg,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=510,
             anchor="w",
@@ -413,10 +415,10 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="閉じる",
                 width=100,
                 height=32,
-                fg_color="#f5f5f5",
-                hover_color="#e0e0e0",
-                text_color="#424242",
-                border_color="#bdbdbd",
+                fg_color=ui_theme.BG_DISABLED,
+                hover_color=ui_theme.BG_HOVER_LIGHT,
+                text_color=ui_theme.TEXT_LABEL_DIM,
+                border_color=ui_theme.BORDER_MUTED,
                 border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -428,9 +430,9 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="プロファイル設定を新規作成する",
                 width=220,
                 height=32,
-                fg_color="#1976d2",
-                hover_color="#1565c0",
-                text_color="#ffffff",
+                fg_color=ui_theme.ACCENT_PRIMARY,
+                hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
                 command=self._on_recreate,
@@ -442,9 +444,9 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="操作を中止する (推奨)",
                 width=180,
                 height=32,
-                fg_color="#1976d2",
-                hover_color="#1565c0",
-                text_color="#ffffff",
+                fg_color=ui_theme.ACCENT_PRIMARY,
+                hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+                text_color=ui_theme.TEXT_ON_ACCENT,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
                 command=self._on_cancel,
@@ -455,10 +457,10 @@ class ProfileRecoveryPromptDialog(ctk.CTkToplevel):
                 text="理解した上で新規作成へ進む",
                 width=200,
                 height=32,
-                fg_color="#f5f5f5",
-                hover_color="#ffebee",
-                text_color="#d32f2f",
-                border_color="#d32f2f",
+                fg_color=ui_theme.BG_DISABLED,
+                hover_color=ui_theme.TINT_RED_HOVER,
+                text_color=ui_theme.TINT_RED_TEXT,
+                border_color=ui_theme.TINT_RED_BORDER,
                 border_width=1,
                 corner_radius=4,
                 font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -525,16 +527,16 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
         self.title("プロファイル設定の新規作成（最終確認）")
         self.geometry("520x340")
         self.resizable(False, False)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
-        content_frame = ctk.CTkFrame(self, fg_color="#ffffff", corner_radius=6, border_color="#e0e0e0", border_width=1)
+        content_frame = ctk.CTkFrame(self, fg_color=ui_theme.BG_SURFACE, corner_radius=6, border_color=ui_theme.BORDER_SUBTLE, border_width=1)
         content_frame.pack(fill="both", expand=True, padx=16, pady=(16, 12))
 
         ctk.CTkLabel(
             content_frame,
             text="⚠️ プロファイル設定の新規作成の確認",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=13, weight="bold"),
-            text_color="#d32f2f",
+            text_color=ui_theme.TEXT_ERROR,
             anchor="w",
         ).pack(fill="x", padx=16, pady=(12, 6))
 
@@ -553,7 +555,7 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             content_frame,
             text=confirm_msg,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             justify="left",
             wraplength=460,
             anchor="w",
@@ -567,10 +569,10 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             text="キャンセル",
             width=100,
             height=32,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -582,9 +584,9 @@ class ProfileRecreateConfirmDialog(ctk.CTkToplevel):
             text="新規作成を実行する",
             width=160,
             height=32,
-            fg_color="#d32f2f",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_DANGER,
+            hover_color=ui_theme.ACCENT_DANGER_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
             command=self._on_confirm,
@@ -642,7 +644,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.title("🌐 AI接続プロファイル設定")
         self.geometry("820x580")
         self.minsize(760, 520)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # アプリアイコン (.ico) の設定
         icon_path = get_app_icon_path()
@@ -933,8 +935,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # ------------------------------------------------------------------
         left_container = ctk.CTkFrame(
             main_frame,
-            fg_color="#ffffff",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
@@ -946,22 +948,22 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             left_container,
             text="接続プロファイル一覧",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#424242",
+            text_color=ui_theme.TEXT_LABEL_DIM,
             anchor="w",
         )
         lbl_list_title.grid(row=0, column=0, padx=8, pady=(6, 4), sticky="w")
 
-        list_scroll_frame = tk.Frame(left_container, bg="#ffffff")
+        list_scroll_frame = tk.Frame(left_container, bg=ui_theme.resolve_color(ui_theme.BG_INPUT))
         list_scroll_frame.grid(row=1, column=0, sticky="nsew", padx=4, pady=(0, 4))
 
         self.list_scrollbar = ttk.Scrollbar(list_scroll_frame, orient="vertical")
         self.profile_listbox = tk.Listbox(
             list_scroll_frame,
             font=(DEFAULT_JP_FONT, 10),
-            selectbackground="#e3f2fd",
-            selectforeground="#0d47a1",
-            background="#ffffff",
-            foreground="#212121",
+            selectbackground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_BG),
+            selectforeground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_FG),
+            background=ui_theme.resolve_color(ui_theme.BG_INPUT),
+            foreground=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY),
             activestyle="none",
             relief="flat",
             bd=0,
@@ -977,8 +979,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 左ペイン下部: 疎通確認済みモデルの簡潔な参照メモ (model_catalog.json から読込)
         verified_note_frame = ctk.CTkFrame(
             left_container,
-            fg_color="#f5f7fa",
-            border_color="#d0d7de",
+            fg_color=ui_theme.BG_SURFACE_ALT,
+            border_color=ui_theme.BORDER_DEFAULT,
             border_width=1,
             corner_radius=4,
         )
@@ -989,7 +991,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             verified_note_frame,
             text=get_verified_models_note(),
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#263238",
+            text_color=ui_theme.TEXT_BODY,
             justify="left",
             anchor="w",
             wraplength=248,
@@ -1001,8 +1003,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # ------------------------------------------------------------------
         self.form_container = ctk.CTkFrame(
             main_frame,
-            fg_color="#fafafa",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
@@ -1018,16 +1020,16 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロファイル名:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.edit_name = ctk.CTkEntry(
             self.form_container,
             height=30,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_name.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
@@ -1040,7 +1042,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="環境種別:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.combo_env = ctk.CTkOptionMenu(
@@ -1049,12 +1051,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             values=[ENV_LABEL_TEST, ENV_LABEL_PROD],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_env_changed,
         )
         self.combo_env.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1065,7 +1067,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロバイダー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_provider_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1084,12 +1086,12 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             ],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_provider_changed,
         )
         self.combo_provider.grid(row=0, column=0, sticky="ew")
@@ -1098,7 +1100,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.provider_frame,
             text="Vertex AI (本番固定)",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         )
         self.lbl_provider_fixed.grid_remove()
@@ -1109,7 +1111,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="モデル:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.edit_model = EditableModelComboBox(
@@ -1119,13 +1121,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             command=self._on_model_combo_selected,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
             state="normal",
         )
@@ -1139,7 +1141,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="リージョン:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_region_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1153,13 +1155,13 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             ],
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
             dropdown_font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            button_color="#e0e0e0",
-            button_hover_color="#bdbdbd",
-            dropdown_fg_color="#ffffff",
-            dropdown_text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            button_color=ui_theme.BG_HOVER_LIGHT,
+            button_hover_color=ui_theme.BORDER_MUTED,
+            dropdown_fg_color=ui_theme.BG_SURFACE,
+            dropdown_text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.combo_region.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
@@ -1171,14 +1173,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="認証方式 (自動):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
         self.lbl_auth_type = ctk.CTkLabel(
             self.form_container,
             text="APIキー認証",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#1565c0",
+            text_color=ui_theme.TEXT_INFO,
             anchor="w",
         )
         self.lbl_auth_type.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="w")
@@ -1189,7 +1191,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="ADC認証操作:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_adc_action_title.grid(row=r, column=0, padx=(12, 6), pady=4, sticky="w")
@@ -1202,10 +1204,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="ADC認証を開始",
             width=120,
             height=28,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#1565c0",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
@@ -1218,10 +1220,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="ADC認証を解除",
             width=120,
             height=28,
-            fg_color="#ffffff",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#e57373",
+            fg_color=ui_theme.TINT_RED_BG,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.TINT_RED_BORDER,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -1238,7 +1240,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="プロジェクトID:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_project_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1253,9 +1255,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="GCPプロジェクトID (例: my-gcp-project-123)",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_project.grid(row=0, column=0, padx=(0, 6), sticky="ew")
@@ -1267,10 +1269,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="表示",
             width=50,
             height=28,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=2,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11),
@@ -1284,7 +1286,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1295,9 +1297,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="APIキーを入力してください",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1310,7 +1312,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="AmiVoice APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_stt_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1321,9 +1323,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="AmiVoice APIキー (APPKEY) を入力してください",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_stt_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1338,7 +1340,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="Bedrock APIキー:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_llm_apikey_title.grid(row=r, column=0, padx=(12, 6), pady=6, sticky="w")
@@ -1349,9 +1351,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             show="*",
             placeholder_text="Amazon Bedrock APIキー（短期12時間 / 長期 共通）",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#757575",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_MID_GRAY,
             border_width=1,
         )
         self.edit_llm_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
@@ -1366,7 +1368,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.form_container,
             text="話者分離 (無料):",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         )
         self.lbl_diarize_title.grid(row=r, column=0, padx=(12, 6), pady=4, sticky="w")
@@ -1379,7 +1381,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             onvalue=True,
             offvalue=False,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             command=self._on_diarize_changed,
         )
         self.chk_diarize.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="w")
@@ -1394,8 +1396,8 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         # 右ペイン下部: 認証ステータス ＆ 接続テスト (位置固定・外枠との余白調和)
         self.right_bottom_frame = ctk.CTkFrame(
             self.form_container,
-            fg_color="#f5f5f5",
-            border_color="#cfd8dc",
+            fg_color=ui_theme.BG_DISABLED,
+            border_color=ui_theme.BORDER_SOFT,
             border_width=1,
             corner_radius=4,
         )
@@ -1410,14 +1412,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.status_container,
             text="認証ステータス:",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         ).pack(side="left", padx=(0, 6))
 
         self.api_status_canvas = tk.Canvas(
             self.status_container,
             width=18,
             height=18,
-            bg="#f5f5f5",
+            bg=ui_theme.resolve_color(ui_theme.BG_DISABLED),
             highlightthickness=0,
             bd=0,
         )
@@ -1427,7 +1429,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.status_container,
             text="未設定",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, weight="bold"),
-            text_color="#757575",
+            text_color=ui_theme.TEXT_MUTED,
             anchor="w",
         )
         self.lbl_api_status.pack(side="left")
@@ -1441,10 +1443,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             text="接続テスト",
             width=130,
             height=32,
-            fg_color="#ffffff",
-            hover_color="#e3f2fd",
-            text_color="#0d47a1",
-            border_color="#1976d2",
+            fg_color=ui_theme.BG_SURFACE,
+            hover_color=ui_theme.TINT_BLUE_BG,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1464,10 +1466,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="＋ 新規追加",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1479,10 +1481,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="📋 複製",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1494,10 +1496,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="🗑️ 削除",
             height=36,
-            fg_color="#fafafa",
-            hover_color="#ffebee",
-            text_color="#c62828",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.TINT_RED_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1509,10 +1511,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             action_bar,
             text="★ この接続先を使用する",
             height=36,
-            fg_color="#e3f2fd",
-            hover_color="#bbdefb",
-            text_color="#0d47a1",
-            border_color="#1976d2",
+            fg_color=ui_theme.TINT_BLUE_BG,
+            hover_color=ui_theme.TINT_BLUE_HOVER,
+            text_color=ui_theme.TINT_BLUE_TEXT,
+            border_color=ui_theme.ACCENT_PRIMARY,
             border_width=2,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
@@ -1533,9 +1535,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="💾 設定を保存",
             height=36,
-            fg_color="#388e3c",
-            hover_color="#2e7d32",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_SAVE_GREEN,
+            hover_color=ui_theme.ACCENT_SAVE_GREEN_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
             command=self.save_settings_in_place,
@@ -1546,10 +1548,10 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="保存せずに閉じる",
             height=36,
-            fg_color="#f5f5f5",
-            hover_color="#e0e0e0",
-            text_color="#424242",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_LABEL_DIM,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12),
@@ -1561,9 +1563,9 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             bottom_bar,
             text="保存して閉じる",
             height=36,
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             corner_radius=4,
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=12, weight="bold"),
             command=self.save_and_close,
@@ -1584,12 +1586,14 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 return self.current_profile_index
         return None
 
-    def _draw_api_status_dot(self, color: str):
+    def _draw_api_status_dot(self, color: ui_theme.ColorToken):
         """14px ベクター円ステータスインジケーターの描画 (18x18 Canvas)"""
+        resolved = ui_theme.resolve_color(color)
+        self.api_status_canvas.configure(bg=ui_theme.resolve_color(ui_theme.BG_DISABLED))
         self.api_status_canvas.delete("all")
         self.api_status_canvas.create_oval(
             2, 2, 16, 16,
-            fill=color,
+            fill=resolved,
             outline="",
             width=0,
         )
@@ -1603,18 +1607,18 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         if p.get("is_active"):
             self.btn_activate.configure(
                 text="★ この接続先を使用中",
-                fg_color="#e8f5e9",
-                hover_color="#c8e6c9",
-                text_color="#2e7d32",
-                border_color="#81c784",
+                fg_color=ui_theme.TINT_GREEN_BG,
+                hover_color=ui_theme.TINT_GREEN_HOVER,
+                text_color=ui_theme.TINT_GREEN_TEXT,
+                border_color=ui_theme.TINT_GREEN_BORDER,
             )
         else:
             self.btn_activate.configure(
                 text="★ この接続先を使用する",
-                fg_color="#e3f2fd",
-                hover_color="#bbdefb",
-                text_color="#0d47a1",
-                border_color="#1976d2",
+                fg_color=ui_theme.TINT_BLUE_BG,
+                hover_color=ui_theme.TINT_BLUE_HOVER,
+                text_color=ui_theme.TINT_BLUE_TEXT,
+                border_color=ui_theme.ACCENT_PRIMARY,
             )
 
     def _resolve_provider_from_choice(self, choice: str, env: str, fallback_provider: str = "") -> str:
@@ -1705,24 +1709,24 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
 
         if prov == "google_ai_studio":
             if not has_key:
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
         elif prov == "vertex_ai":
             proj = p.get("project_id", "").strip()
             if not proj:
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
         elif prov == "amivoice_bedrock":
             has_stt, has_llm = self._has_dual_keys(ref)
             if not (has_stt and has_llm):
-                return "#757575"  # 未設定: 灰色
+                return ui_theme.resolve_color(ui_theme.MIC_MENU_DEFAULT)  # 未設定: 灰色
 
         if status == "verified":
             if p.get("model_match_status") == "mismatch":
-                return "#8e24aa"  # 別モデル動作中: 紫色
-            return "#1b5e20"  # 成功済み: 深緑
+                return ui_theme.resolve_color(ui_theme.STATUS_MISMATCH)  # 別モデル動作中: 紫色
+            return ui_theme.resolve_color(ui_theme.LIST_PROD_VERIFIED)  # 成功済み: 深緑
         elif status == "failed":
-            return "#c62828"  # 失敗: 赤色
+            return ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)  # 失敗: 赤色
         else:
-            return "#b26a00"  # 未検証: 濃い琥珀/黄
+            return ui_theme.resolve_color(ui_theme.LIST_TEST_AMBER)  # 未検証: 濃い琥珀/黄
 
     def _on_name_text_changed(self, event=None):
         """プロファイル名編集時に左ペイン一覧の表示をリアルタイム同期"""
@@ -1775,7 +1779,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             self.combo_region.set(REGION_LABEL_BEDROCK_TOKYO)
             self.lbl_auth_type.configure(
                 text="2鍵 APIキー認証（AmiVoice nolog + Bedrock Bearer）",
-                text_color="#1b5e20",
+                text_color=ui_theme.TEXT_SUCCESS,
             )
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid_remove()
@@ -1790,7 +1794,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         elif prov == "google_ai_studio":
             self.lbl_region_title.grid_remove()
             self.combo_region.grid_remove()
-            self.lbl_auth_type.configure(text="APIキー認証", text_color="#1565c0")
+            self.lbl_auth_type.configure(text="APIキー認証", text_color=ui_theme.TEXT_INFO)
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid_remove()
                 self.adc_action_frame.grid_remove()
@@ -1822,7 +1826,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 )
                 if reset_region or "ap-northeast-1" in str(self.combo_region.get()):
                     self.combo_region.set(REGION_LABEL_VERTEX_TOKYO)
-            self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color="#2e7d32")
+            self.lbl_auth_type.configure(text="Google Cloud認証 (ADC)", text_color=ui_theme.TEXT_SUCCESS_MID)
             if hasattr(self, "lbl_adc_action_title") and hasattr(self, "adc_action_frame"):
                 self.lbl_adc_action_title.grid()
                 self.adc_action_frame.grid()
@@ -2201,64 +2205,64 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                 if not has_llm:
                     missing_parts.append("Bedrock")
                 missing_str = "・".join(missing_parts)
-                self._draw_api_status_dot("#9e9e9e")
+                self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
                 self.lbl_api_status.configure(
                     text=f"未設定 ({missing_str} のAPIキーを入力してください)",
-                    text_color="#757575",
+                    text_color=ui_theme.TEXT_MUTED,
                 )
             elif status == "verified":
-                self._draw_api_status_dot("#2e7d32")
+                self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                 self.lbl_api_status.configure(
                     text=f"接続テスト成功 (AmiVoice + Bedrock 国内ZDR{latency_str})",
-                    text_color="#2e7d32",
+                    text_color=ui_theme.TEXT_SUCCESS_MID,
                 )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
                     text="接続テスト失敗 (APIキー期限切れ・権限または設定エラー)",
-                    text_color="#c62828",
+                    text_color=ui_theme.TEXT_ERROR,
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
                     text="未検証 (「接続テスト」を行ってください)",
-                    text_color="#f57f17",
+                    text_color=ui_theme.TEXT_STATUS_UNVERIFIED,
                 )
             return
         if prov == "vertex_ai":
             proj = self.edit_project.get().strip() or p.get("project_id", "").strip()
             if not proj:
-                self._draw_api_status_dot("#9e9e9e")
+                self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
                 self.lbl_api_status.configure(
-                    text="未設定 (プロジェクトIDを入力してください)", text_color="#757575"
+                    text="未設定 (プロジェクトIDを入力してください)", text_color=ui_theme.TEXT_MUTED
                 )
             elif status == "verified":
                 if match_status == "mismatch" and actual_model:
-                    self._draw_api_status_dot("#8e24aa")
+                    self._draw_api_status_dot(ui_theme.STATUS_MISMATCH)
                     self.lbl_api_status.configure(
                         text=f"接続成功 (別モデルで自動処理: {actual_model}{latency_str})",
-                        text_color="#8e24aa",
+                        text_color=ui_theme.STATUS_MISMATCH,
                     )
                 elif match_status == "unconfirmed":
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
                         text=f"接続テスト成功 (ADC認証 / 実処理モデル未確認{latency_str})",
-                        text_color="#2e7d32",
+                        text_color=ui_theme.TEXT_SUCCESS_MID,
                     )
                 else:
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
-                        text=f"接続テスト成功 (ADC認証{latency_str})", text_color="#2e7d32"
+                        text=f"接続テスト成功 (ADC認証{latency_str})", text_color=ui_theme.TEXT_SUCCESS_MID
                     )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
-                    text="接続テスト失敗 (認証または設定エラー)", text_color="#c62828"
+                    text="接続テスト失敗 (認証または設定エラー)", text_color=ui_theme.TEXT_ERROR
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
-                    text="未検証 (「接続テスト」を行ってください)", text_color="#f57f17"
+                    text="未検証 (「接続テスト」を行ってください)", text_color=ui_theme.TEXT_STATUS_UNVERIFIED
                 )
             return
 
@@ -2275,40 +2279,40 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
                     has_key = False
 
         if not has_key:
-            self._draw_api_status_dot("#9e9e9e")
+            self._draw_api_status_dot(ui_theme.TEXT_DISABLED)
             self.lbl_api_status.configure(
-                text="未設定 (APIキーを入力してください)", text_color="#757575"
+                text="未設定 (APIキーを入力してください)", text_color=ui_theme.TEXT_MUTED
             )
             self.edit_apikey.configure(placeholder_text="APIキーを入力してください")
         else:
             self.edit_apikey.configure(placeholder_text="[登録済] 変更時のみ入力")
             if status == "verified":
                 if match_status == "mismatch" and actual_model:
-                    self._draw_api_status_dot("#8e24aa")
+                    self._draw_api_status_dot(ui_theme.STATUS_MISMATCH)
                     self.lbl_api_status.configure(
                         text=f"接続成功 (別モデルで自動処理: {actual_model}{latency_str})",
-                        text_color="#8e24aa",
+                        text_color=ui_theme.STATUS_MISMATCH,
                     )
                 elif match_status == "unconfirmed":
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
                         text=f"接続テスト成功 (APIキー認証 / 実処理モデル未確認{latency_str})",
-                        text_color="#2e7d32",
+                        text_color=ui_theme.TEXT_SUCCESS_MID,
                     )
                 else:
-                    self._draw_api_status_dot("#2e7d32")
+                    self._draw_api_status_dot(ui_theme.TEXT_SUCCESS_MID)
                     self.lbl_api_status.configure(
-                        text=f"接続テスト成功 (APIキー認証{latency_str})", text_color="#2e7d32"
+                        text=f"接続テスト成功 (APIキー認証{latency_str})", text_color=ui_theme.TEXT_SUCCESS_MID
                     )
             elif status == "failed":
-                self._draw_api_status_dot("#c62828")
+                self._draw_api_status_dot(ui_theme.TEXT_ERROR)
                 self.lbl_api_status.configure(
-                    text="接続テスト失敗 (キーが無効または通信エラー)", text_color="#c62828"
+                    text="接続テスト失敗 (キーが無効または通信エラー)", text_color=ui_theme.TEXT_ERROR
                 )
             else:
-                self._draw_api_status_dot("#f57f17")
+                self._draw_api_status_dot(ui_theme.TEXT_STATUS_UNVERIFIED)
                 self.lbl_api_status.configure(
-                    text="未検証 (「接続テスト」を行ってください)", text_color="#f57f17"
+                    text="未検証 (「接続テスト」を行ってください)", text_color=ui_theme.TEXT_STATUS_UNVERIFIED
                 )
 
     def _refresh_profile_list(self, selected_row=None, reload_form: bool = True):
@@ -2356,7 +2360,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
             if getattr(self, "edit_llm_apikey", None):
                 self.edit_llm_apikey.delete(0, "end")
             if hasattr(self, "lbl_api_status") and self.lbl_api_status:
-                self.lbl_api_status.configure(text="プロファイルなし", text_color="#757575")
+                self.lbl_api_status.configure(text="プロファイルなし", text_color=ui_theme.TEXT_MUTED)
 
             for btn_attr in ("btn_activate", "btn_delete", "btn_clone", "btn_conn_test"):
                 btn = getattr(self, btn_attr, None)
@@ -3598,7 +3602,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self._active_test_profile_id = target_profile_id
         current_test_id = self._active_test_id
         self.btn_conn_test.configure(state="disabled", text="テスト中...")
-        self.lbl_api_status.configure(text="⏳ 接続テスト実行中...", text_color="#1565c0")
+        self.lbl_api_status.configure(text="⏳ 接続テスト実行中...", text_color=ui_theme.TEXT_INFO)
         self._log_diagnostic_event("CONN_TEST_START", worker_profile)
 
         def test_worker():

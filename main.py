@@ -109,8 +109,9 @@ from key_vault_manager import (
 from audio_provenance_validator import AudioProvenanceValidator, ProvenanceStatus
 import keyring
 import ctk_messagebox
+import ui_theme
 
-# 旧版 MeSA v1.0.1-beta と同一のライトテーマをデフォルト採用
+# モジュール import 時の既定外観（自動テスト互換のため Light 初期化、起動時に保存済み appearance_mode を反映）
 ctk.set_appearance_mode("Light")
 ctk.set_default_color_theme("blue")
 
@@ -404,7 +405,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self.title(f"{get_app_display_name()} v{APP_VERSION}")
         self.geometry("1200x820")
         self.minsize(1050, 720)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
 
         # アプリアイコン (.ico) の設定
         icon_path = get_app_icon_path()
@@ -516,6 +517,10 @@ class MeSAPrototypeApp(ctk.CTk):
         except Exception:
             self.config_manager = None
 
+        # 2.2 外観テーマの起動時適用 (利用規約ダイアログおよびウィジェット生成前に実施)
+        self._current_appearance_mode = self._resolve_startup_appearance_mode()
+        self._current_appearance_mode = ui_theme.apply_appearance_mode(self._current_appearance_mode)
+
         # 2.5 初回起動・規約改訂時の利用規約同意確認 (OB-UI-02 / Fail-Closed)
         if self._should_check_terms_on_startup:
             if not self.ensure_terms_consent_on_startup(force=True):
@@ -568,6 +573,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self._last_test_count = 0
         self._last_vol_warning_state = "normal"
         self._last_volume_level = 0.0
+        self._last_status_level = "normal"
+        self._last_status_custom_color = None
 
         # Tkinter 標準フォントを Meiryo UI に設定
         for font_name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
@@ -1170,8 +1177,8 @@ class MeSAPrototypeApp(ctk.CTk):
                 no_text="今回は再発行しない",
                 parent=self,
                 icon_type="warning",
-                btn_primary_color="#d32f2f",
-                btn_primary_hover="#b71c1c",
+                btn_primary_color=ui_theme.ACCENT_DANGER_ALT,
+                btn_primary_hover=ui_theme.ACCENT_DANGER_HOVER,
             )
             if confirmed:
                 reissue_status, reissued_key = self.vault_manager.reissue_vault_keys(config_dir)
@@ -1292,8 +1299,8 @@ class MeSAPrototypeApp(ctk.CTk):
                 no_text="今回は再発行しない",
                 parent=self,
                 icon_type="warning",
-                btn_primary_color="#d32f2f",
-                btn_primary_hover="#b71c1c",
+                btn_primary_color=ui_theme.ACCENT_DANGER_ALT,
+                btn_primary_hover=ui_theme.ACCENT_DANGER_HOVER,
             )
             if confirmed:
                 reissue_status, reissued_key = self.vault_manager.reissue_vault_keys(config_dir)
@@ -1633,12 +1640,12 @@ class MeSAPrototypeApp(ctk.CTk):
         )
         self.status_canvas.pack(side="left", padx=(2, 6))
 
-        # 1行目: 状態文字列ラベル (黒文字, +2pt: 12pt -> 14pt)
+        # 1行目: 状態文字列ラベル (+2pt: 12pt -> 14pt)
         self.lbl_status_text = ctk.CTkLabel(
             self.header_line1_frame,
             text="",
             font=app_font(size=14, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY),
         )
         self.lbl_status_text.pack(side="left", padx=(0, 0))
 
@@ -1669,7 +1676,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self._create_right_pane()
 
         # 3. 下部ステータスバー
-        self.footer_frame = ctk.CTkFrame(self, corner_radius=0, height=26, fg_color="#e5e7eb")
+        self.footer_frame = ctk.CTkFrame(self, corner_radius=0, height=26, fg_color=ui_theme.BG_HOVER_NEUTRAL)
         self.footer_frame.grid(row=2, column=0, sticky="ew", padx=0, pady=0)
         self.footer_frame.grid_columnconfigure(0, weight=1)
 
@@ -1677,7 +1684,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.footer_frame,
             text="準備完了 | プロファイル: TEST - AI Studio | エンコーダ: libopusenc (16kHz / 24kbps)",
             font=app_font(size=11),
-            text_color="#374151",
+            text_color=ui_theme.resolve_color(ui_theme.TEXT_STATUS_NORMAL),
             anchor="w",
         )
         self.status_label.grid(row=0, column=0, padx=12, pady=2, sticky="w")
@@ -1686,7 +1693,7 @@ class MeSAPrototypeApp(ctk.CTk):
         orig_configure = self.status_label.configure
         def _safe_status_configure(**kwargs):
             if "text" in kwargs and "text_color" not in kwargs:
-                kwargs["text_color"] = "#374151"
+                kwargs["text_color"] = ui_theme.resolve_color(ui_theme.TEXT_STATUS_NORMAL)
             return orig_configure(**kwargs)
         self.status_label.configure = _safe_status_configure
 
@@ -1699,21 +1706,27 @@ class MeSAPrototypeApp(ctk.CTk):
         """下部フッターのステータス表示を更新し、文字色を適切に制御する。
 
         level:
-            'normal' / 'info'   : 通常色 (#374151: 落ち着いたダークグレー)
-            'error' / 'danger'  : エラー色 (#c62828: 警告赤)
-            'warning' / 'warn'  : 警告色 (#d97706: アンバーオレンジ)
-            'success'           : 成功色 (#1b5e20: 濃緑)
+            'normal' / 'info'   : 通常色
+            'error' / 'danger'  : エラー色
+            'warning' / 'warn'  : 警告色
+            'success'           : 成功色
         """
-        color_map = {
-            "normal": "#374151",
-            "info": "#374151",
-            "error": "#c62828",
-            "danger": "#c62828",
-            "warning": "#d97706",
-            "warn": "#d97706",
-            "success": "#1b5e20",
+        color_token_map = {
+            "normal": ui_theme.TEXT_STATUS_NORMAL,
+            "info": ui_theme.TEXT_STATUS_NORMAL,
+            "error": ui_theme.TEXT_STATUS_ERROR,
+            "danger": ui_theme.TEXT_STATUS_ERROR,
+            "warning": ui_theme.TEXT_STATUS_WARNING,
+            "warn": ui_theme.TEXT_STATUS_WARNING,
+            "success": ui_theme.TEXT_STATUS_SUCCESS,
         }
-        color = text_color or color_map.get(level, "#374151")
+        self._last_status_level = level
+        self._last_status_custom_color = text_color
+        color = (
+            ui_theme.resolve_color(text_color)
+            if text_color
+            else ui_theme.resolve_color(color_token_map.get(level, ui_theme.TEXT_STATUS_NORMAL))
+        )
         try:
             self.status_label.configure(text=text, text_color=color)
         except Exception:
@@ -1732,7 +1745,7 @@ class MeSAPrototypeApp(ctk.CTk):
             rec_header_row,
             text="【録音コントロール】",
             font=app_font(size=13, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
@@ -1741,10 +1754,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="ミニ表示",
             width=68,
             height=24,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#374151",
-            border_color="#9ca3af",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_SUBTITLE,
+            border_color=ui_theme.BORDER_INPUT,
             border_width=1,
             corner_radius=4,
             font=app_font(size=11, weight="bold"),
@@ -1756,10 +1769,10 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             text="● 録音開始",
             height=46,
-            fg_color="#ffebee",
-            hover_color="#ffcdd2",
-            text_color="#b71c1c",
-            border_color="#c62828",
+            fg_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_BG),
+            hover_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_HOVER),
+            text_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_TEXT),
+            border_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_BORDER),
             border_width=2,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -1771,10 +1784,10 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             text="■ 録音終了",
             height=46,
-            fg_color="#eceff1",
-            hover_color="#cfd8dc",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_TRACK_MUTED,
+            hover_color=ui_theme.BORDER_SOFT,
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -1787,7 +1800,7 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             text="00:00",
             font=app_font(size=24, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.lbl_timer.grid(row=3, column=0, padx=0, pady=(10, 4))
 
@@ -1795,9 +1808,9 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             height=10,
             corner_radius=5,
-            fg_color="#f0f0f0",
-            progress_color="#4caf50",
-            border_color="#424242",
+            fg_color=ui_theme.BG_HEADER_INFO_CHIP,
+            progress_color=ui_theme.VOL_IDLE,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=1,
         )
         self.volume_bar.grid(row=4, column=0, padx=2, pady=4, sticky="ew")
@@ -1810,7 +1823,7 @@ class MeSAPrototypeApp(ctk.CTk):
             wraplength=226,
             justify="center",
             font=app_font(size=12, weight="bold"),
-            text_color="#d32f2f",
+            text_color=ui_theme.TEXT_ERROR,
         )
         self.lbl_volume_warning.grid(row=5, column=0, padx=0, pady=0)
 
@@ -1828,7 +1841,7 @@ class MeSAPrototypeApp(ctk.CTk):
             height=18,
             highlightthickness=0,
             bd=0,
-            bg="#f5f6f8",
+            bg=ui_theme.resolve_color(ui_theme.BG_WINDOW),
         )
         self.main_mic_canvas.pack(side="left", padx=(0, 4))
 
@@ -1836,7 +1849,7 @@ class MeSAPrototypeApp(ctk.CTk):
             line1_frame,
             text="",
             font=app_font(size=12, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
             justify="left",
         )
@@ -1847,7 +1860,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.mic_indicator_frame,
             text="",
             font=app_font(size=11),
-            text_color="#546e7a",
+            text_color=ui_theme.TEXT_SECONDARY,
             anchor="w",
             justify="left",
         )
@@ -1857,7 +1870,7 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             text="【各種設定】",
             font=app_font(size=13, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=7, column=0, padx=2, pady=(6, 4), sticky="w")
 
@@ -1875,10 +1888,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 text=title,
                 height=38,
                 anchor="center",
-                fg_color="#fafafa",
-                hover_color="#e0e0e0",
-                text_color="#212121",
-                border_color="#616161",
+                fg_color=ui_theme.BG_SURFACE_SUBTLE,
+                hover_color=ui_theme.BG_HOVER_LIGHT,
+                text_color=ui_theme.TEXT_PRIMARY,
+                border_color=ui_theme.BORDER_STRONG,
                 border_width=2,
                 corner_radius=4,
                 font=app_font(size=13, weight="bold"),
@@ -1899,50 +1912,50 @@ class MeSAPrototypeApp(ctk.CTk):
             terms_row,
             text="利用規約・免責事項",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, underline=True),
-            text_color="#2563eb",
+            text_color=ui_theme.TEXT_LINK,
             cursor="hand2",
         )
         self.btn_terms_info.pack(side="left")
         self.btn_terms_info.bind("<Button-1>", lambda _e: self._on_open_terms_dialog())
         self.btn_terms_info.bind(
             "<Enter>",
-            lambda _e: self.btn_terms_info.configure(text_color="#1d4ed8"),
+            lambda _e: self.btn_terms_info.configure(text_color=ui_theme.TINT_BLUE_LIGHT_TEXT),
         )
         self.btn_terms_info.bind(
             "<Leave>",
-            lambda _e: self.btn_terms_info.configure(text_color="#2563eb"),
+            lambda _e: self.btn_terms_info.configure(text_color=ui_theme.TEXT_LINK),
         )
 
         ctk.CTkLabel(
             terms_row,
             text=" ｜ ",
             font=app_font(size=11),
-            text_color="#9ca3af",
+            text_color=ui_theme.BORDER_INPUT,
         ).pack(side="left")
 
         self.btn_official_site = ctk.CTkLabel(
             terms_row,
             text="公式サイト",
             font=ctk.CTkFont(family=DEFAULT_JP_FONT, size=11, underline=True),
-            text_color="#2563eb",
+            text_color=ui_theme.TEXT_LINK,
             cursor="hand2",
         )
         self.btn_official_site.pack(side="left")
         self.btn_official_site.bind("<Button-1>", lambda _e: self._on_open_official_site())
         self.btn_official_site.bind(
             "<Enter>",
-            lambda _e: self.btn_official_site.configure(text_color="#1d4ed8"),
+            lambda _e: self.btn_official_site.configure(text_color=ui_theme.TINT_BLUE_LIGHT_TEXT),
         )
         self.btn_official_site.bind(
             "<Leave>",
-            lambda _e: self.btn_official_site.configure(text_color="#2563eb"),
+            lambda _e: self.btn_official_site.configure(text_color=ui_theme.TEXT_LINK),
         )
 
         self.lbl_app_version_footer = ctk.CTkLabel(
             footer_wrap,
             text=f"MeSA v{APP_VERSION}",
             font=app_font(size=10),
-            text_color="#6b7280",
+            text_color=ui_theme.TEXT_MUTED,
         )
         self.lbl_app_version_footer.pack(anchor="w")
 
@@ -1956,14 +1969,14 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="【録音された音声データ】",
             font=app_font(size=13, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=0, column=0, padx=2, pady=(0, 6), sticky="w")
 
         self.list_container = ctk.CTkFrame(
             center,
-            fg_color="#ffffff",
-            border_color="#424242",
+            fg_color=ui_theme.BG_INPUT,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=2,
             corner_radius=4,
             height=228,
@@ -1975,10 +1988,10 @@ class MeSAPrototypeApp(ctk.CTk):
         self.listbox = tk.Listbox(
             self.list_container,
             font=(DEFAULT_JP_FONT, 10),
-            selectbackground="#bbdefb",
-            selectforeground="#0d47a1",
-            background="#ffffff",
-            foreground="#212121",
+            selectbackground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_BG),
+            selectforeground=ui_theme.resolve_color(ui_theme.LISTBOX_SELECT_FG),
+            background=ui_theme.resolve_color(ui_theme.BG_INPUT),
+            foreground=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY),
             activestyle="none",
             relief="flat",
             bd=0,
@@ -2003,10 +2016,10 @@ class MeSAPrototypeApp(ctk.CTk):
             to=1.0,
             number_of_steps=1000,
             height=16,
-            progress_color="#1976d2",
-            button_color="#0d47a1",
-            button_hover_color="#1565c0",
-            fg_color="#cfd8dc",
+            progress_color=ui_theme.ACCENT_PRIMARY,
+            button_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
+            button_hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+            fg_color=ui_theme.BORDER_SOFT,
             command=self._on_seek_slider_change,
         )
         self.seek_slider.grid(row=0, column=0, sticky="ew", padx=(0, 8), pady=0)
@@ -2018,7 +2031,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.playback_bar_frame,
             text="00:00 / 00:00",
             font=app_font(size=11),
-            text_color="#616161",
+            text_color=ui_theme.TEXT_HINT,
             width=80,
             anchor="e",
         )
@@ -2032,10 +2045,10 @@ class MeSAPrototypeApp(ctk.CTk):
             ctrl_frame,
             text="▶ 再生",
             height=34,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#424242",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -2047,10 +2060,10 @@ class MeSAPrototypeApp(ctk.CTk):
             ctrl_frame,
             text="■ 停止",
             height=34,
-            fg_color="#eeeeee",
-            hover_color="#e0e0e0",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            fg_color=ui_theme.BG_DISABLED_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -2063,10 +2076,10 @@ class MeSAPrototypeApp(ctk.CTk):
             ctrl_frame,
             text="🗑️ 削除",
             height=34,
-            fg_color="#ffebee",
-            hover_color="#ffcdd2",
-            text_color="#c62828",
-            border_color="#c62828",
+            fg_color=ui_theme.REC_BTN_READY_BG,
+            hover_color=ui_theme.REC_BTN_READY_HOVER,
+            text_color=ui_theme.TINT_RED_TEXT,
+            border_color=ui_theme.REC_BTN_READY_BORDER,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -2080,10 +2093,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="選択した音声を送信",
             height=48,
-            fg_color="#1976d2",
-            hover_color="#1565c0",
-            text_color="#ffffff",
-            border_color="#0d47a1",
+            fg_color=ui_theme.ACCENT_PRIMARY,
+            hover_color=ui_theme.ACCENT_PRIMARY_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -2096,10 +2109,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="⏹️ 送信を中止する",
             height=48,
-            fg_color="#c62828",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
-            border_color="#8e0000",
+            fg_color=ui_theme.ACCENT_DANGER,
+            hover_color=ui_theme.ACCENT_DANGER_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_DANGER_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
@@ -2111,10 +2124,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="⚡ 音声を残して送信 (SOAP検証用)",
             height=36,
-            fg_color="#fff3e0",
-            hover_color="#ffe0b2",
-            text_color="#e65100",
-            border_color="#f57c00",
+            fg_color=ui_theme.TINT_ORANGE_BG,
+            hover_color=ui_theme.TINT_ORANGE_HOVER,
+            text_color=ui_theme.TINT_ORANGE_TEXT,
+            border_color=ui_theme.TINT_ORANGE_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -2127,10 +2140,10 @@ class MeSAPrototypeApp(ctk.CTk):
             center,
             text="📁 外部音声ファイルを選択して送信 (TEST限定)",
             height=36,
-            fg_color="#e0f2f1",
-            hover_color="#b2dfdb",
-            text_color="#00695c",
-            border_color="#00897b",
+            fg_color=ui_theme.TINT_TEAL_BG,
+            hover_color=ui_theme.TINT_TEAL_HOVER,
+            text_color=ui_theme.TINT_TEAL_TEXT,
+            border_color=ui_theme.TINT_TEAL_BORDER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -2157,7 +2170,7 @@ class MeSAPrototypeApp(ctk.CTk):
             right_hdr,
             text="【SOAP プレビュー・編集】",
             font=app_font(size=13, weight="bold"),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
@@ -2165,7 +2178,7 @@ class MeSAPrototypeApp(ctk.CTk):
             right_hdr,
             text="",
             font=app_font(size=12, weight="bold"),
-            text_color="#b71c1c",
+            text_color=ui_theme.TEXT_ERROR_DEEP,
             anchor="e",
         )
         self.lbl_unclear_badge.grid(row=0, column=1, sticky="e", padx=(8, 0))
@@ -2174,9 +2187,9 @@ class MeSAPrototypeApp(ctk.CTk):
             right,
             wrap="word",
             font=app_font(size=13, weight="normal"),
-            fg_color="#ffffff",
-            text_color="#212121",
-            border_color="#424242",
+            fg_color=ui_theme.BG_INPUT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_SLATE,
             border_width=2,
             corner_radius=4,
         )
@@ -2193,7 +2206,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self.disclaimer_frame,
             text="⚠️",
             font=app_font(size=14, weight="bold"),
-            text_color="#b71c1c",
+            text_color=ui_theme.TEXT_ERROR_DEEP,
             anchor="nw",
         )
         self.lbl_disclaimer_icon.grid(row=0, column=0, sticky="nw", padx=(0, 4), pady=(1, 0))
@@ -2205,7 +2218,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 "必ず医師が確認・推敲の上でカルテに反映してください。"
             ),
             font=app_font(size=12, weight="bold"),
-            text_color="#b71c1c",
+            text_color=ui_theme.TEXT_ERROR_DEEP,
             justify="left",
             anchor="w",
         )
@@ -2220,10 +2233,10 @@ class MeSAPrototypeApp(ctk.CTk):
             action_row,
             text="📋 クリップボードへコピー",
             height=44,
-            fg_color="#2e7d32",
-            hover_color="#1b5e20",
-            text_color="#ffffff",
-            border_color="#1b5e20",
+            fg_color=ui_theme.ACCENT_SUCCESS,
+            hover_color=ui_theme.ACCENT_SUCCESS_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_SUCCESS_HOVER,
             border_width=2,
             corner_radius=4,
             font=app_font(size=13, weight="bold"),
@@ -2246,13 +2259,13 @@ class MeSAPrototypeApp(ctk.CTk):
         """
         録音一覧用の表示文字列と文字色を生成する（MESA v2 録音状態・復旧状態・出自検証対応）。
         - 出自検証ステータス (prov_status):
-          - VERIFIED_PROD: [本番] (#1b5e20, 深緑)
-          - VERIFIED_TEST: [テスト] (#b26a00, 濃い琥珀/黄)
-          - UNSIGNED_LEGACY / UNSIGNED_UNKNOWN: [未署名] (#546e7a, スレートグレー)
-          - UNSIGNED_FAULT_RECORDING: [未署名・録音時エラー] (#c62828, 警告赤)
-          - UNVERIFIABLE_KEY_ID: [署名検証不可] (#c62828, 警告赤)
-          - TAMPERED: [検証不一致] (#d32f2f, 危険赤)
-          - INVALID_WAV: [音声形式異常] (#d32f2f, 危険赤)
+          - VERIFIED_PROD: [本番] (深緑 / ダーク時エメラルド)
+          - VERIFIED_TEST: [テスト] (琥珀 / ダーク時アンバー)
+          - UNSIGNED_LEGACY / UNSIGNED_UNKNOWN: [未署名] (スレート)
+          - UNSIGNED_FAULT_RECORDING: [未署名・録音時エラー] (警告赤)
+          - UNVERIFIABLE_KEY_ID: [署名検証不可] (警告赤)
+          - TAMPERED: [検証不一致] (危険赤)
+          - INVALID_WAV: [音声形式異常] (危険赤)
         - フォールバック (prov_status が None の場合):
           - env_tag に基づき [本番], [テスト], [環境不明], [出自不明] を判定
         - プレフィックス (status_prefix / is_recovered):
@@ -2261,42 +2274,42 @@ class MeSAPrototypeApp(ctk.CTk):
         if prov_status is not None:
             if prov_status == ProvenanceStatus.VERIFIED_PROD:
                 env_label = "[本番]"
-                fg_color = "#1b5e20"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_PROD_VERIFIED)
             elif prov_status == ProvenanceStatus.VERIFIED_TEST:
                 env_label = "[テスト]"
-                fg_color = "#b26a00"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_TEST_AMBER)
             elif prov_status in (ProvenanceStatus.UNSIGNED_LEGACY, ProvenanceStatus.UNSIGNED_UNKNOWN):
                 env_label = "[未署名]"
-                fg_color = "#546e7a"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNSIGNED)
             elif prov_status == ProvenanceStatus.UNSIGNED_FAULT_RECORDING:
                 env_label = "[未署名・録音時エラー]"
-                fg_color = "#c62828"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)
             elif prov_status == ProvenanceStatus.UNVERIFIABLE_KEY_ID:
                 env_label = "[署名検証不可]"
-                fg_color = "#c62828"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)
             elif prov_status == ProvenanceStatus.TAMPERED:
                 env_label = "[検証不一致]"
-                fg_color = "#d32f2f"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_TAMPERED)
             elif prov_status == ProvenanceStatus.INVALID_WAV:
                 env_label = "[音声形式異常]"
-                fg_color = "#d32f2f"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_TAMPERED)
             else:
                 env_label = "[出自不明]"
-                fg_color = "#c62828"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)
         else:
             env_upper = (env_tag or "UNKNOWN").upper()
             if env_upper == "PROD":
                 env_label = "[本番]"
-                fg_color = "#1b5e20"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_PROD_VERIFIED)
             elif env_upper == "TEST":
                 env_label = "[テスト]"
-                fg_color = "#b26a00"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_TEST_AMBER)
             elif env_upper in ("ENV_UNKNOWN", "UNKNOWN_ENV", "RECOVERED_UNKNOWN"):
                 env_label = "[環境不明]"
-                fg_color = "#c62828"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)
             else:
                 env_label = "[不明]"
-                fg_color = "#c62828"
+                fg_color = ui_theme.resolve_color(ui_theme.LIST_UNVERIFIABLE)
 
         if status_prefix is not None:
             prefix = status_prefix
@@ -2450,20 +2463,20 @@ class MeSAPrototypeApp(ctk.CTk):
                 if hasattr(self, "lbl_unclear_badge"):
                     self.lbl_unclear_badge.configure(text="")
 
-                # 全体: Yu Gothic UI 13pt, スレートグレー (#546e7a), 中央揃え
+                # 全体: Yu Gothic UI 13pt, 中央揃え
                 self.text_result._textbox.tag_configure(
                     "initial_credo",
                     justify="center",
                     font=(DEFAULT_JP_FONT, 13),
-                    foreground="#546e7a",
+                    foreground=ui_theme.resolve_color(ui_theme.CREDO_TEXT),
                 )
                 self.text_result._textbox.tag_add("initial_credo", "1.0", "end")
 
-                # 頭文字 (M, E, S, A): Yu Gothic UI 16pt Bold, ダークスレート (#263238)
+                # 頭文字 (M, E, S, A): Yu Gothic UI 16pt Bold
                 self.text_result._textbox.tag_configure(
                     "credo_acrostic",
                     font=(DEFAULT_JP_FONT, 16, "bold"),
-                    foreground="#263238",
+                    foreground=ui_theme.resolve_color(ui_theme.CREDO_ACROSTIC),
                 )
                 for word in ["Make", "Examine", "Separate", "Assist"]:
                     pos = self.text_result._textbox.search(word, "1.0", "end")
@@ -2498,13 +2511,13 @@ class MeSAPrototypeApp(ctk.CTk):
             tb = self.text_result._textbox
             tb.tag_configure(
                 "unclear_paren",
-                background="#ffe082",
-                foreground="#b71c1c",
+                background=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_PAREN_BG),
+                foreground=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_PAREN_FG),
             )
             tb.tag_configure(
                 "unclear_keyword",
-                background="#fff3cd",
-                foreground="#bf360c",
+                background=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_BG),
+                foreground=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_FG),
             )
             tb.tag_remove("unclear_paren", "1.0", "end")
             tb.tag_remove("unclear_keyword", "1.0", "end")
@@ -2588,32 +2601,32 @@ class MeSAPrototypeApp(ctk.CTk):
         else:
             active_p = self.get_active_profile()
 
-        # 状態別の表示設定 (20pxベクター円 + 黒文字)
+        # 状態別の表示設定 (14pxベクター円 + 状態テキスト)
         status_configs = {
             "verified": {
                 "text": "テスト済",
                 "icon": "●",
-                "label_color": "#00d26a",
+                "label_color": ui_theme.resolve_color(ui_theme.DOT_GREEN),
             },
             "mismatch": {
                 "text": "別モデル動作中",
                 "icon": "●",
-                "label_color": "#8e24aa",
+                "label_color": ui_theme.resolve_color(ui_theme.DOT_PURPLE),
             },
             "unverified": {
                 "text": "未検証",
                 "icon": "●",
-                "label_color": "#fcd53f",
+                "label_color": ui_theme.resolve_color(ui_theme.DOT_YELLOW),
             },
             "failed": {
                 "text": "接続失敗",
                 "icon": "●",
-                "label_color": "#f8312f",
+                "label_color": ui_theme.resolve_color(ui_theme.DOT_RED),
             },
             "unset": {
                 "text": "未設定",
                 "icon": "○",
-                "label_color": "#bfbfbf",
+                "label_color": ui_theme.resolve_color(ui_theme.DOT_GRAY),
             },
         }
 
@@ -2629,22 +2642,25 @@ class MeSAPrototypeApp(ctk.CTk):
                 info_text = "【接続設定エラー】 プロファイル設定に不正または破損が検知されました"
                 sub_text = "※「AI接続設定」画面を開き、設定を修正・復旧してください"
                 cfg = status_configs["failed"]
-                bg_color = "#ffebee"
+                bg_color = ui_theme.resolve_color(ui_theme.REC_BTN_READY_BG)
+                border_col = ui_theme.resolve_color(ui_theme.TINT_RED_BORDER)
             else:
                 info_text = "【接続先未設定】 プロファイルが未選択です"
                 sub_text = "※「AI接続設定」画面を開き、接続先プロファイルを選択・設定してください"
                 cfg = status_configs["unset"]
-                bg_color = "#eeeeee"
+                bg_color = ui_theme.resolve_color(ui_theme.BG_DISABLED_SUBTLE)
+                border_col = ui_theme.resolve_color(ui_theme.BORDER_MUTED)
             self.header_frame.configure(
                 fg_color=bg_color,
-                border_color="#bdbdbd",
+                border_color=border_col,
                 border_width=1,
             )
             self._draw_status_indicator(cfg["label_color"], bg_color)
-            self.lbl_header_info.configure(text=info_text, text_color="#616161")
-            self.lbl_status_prefix.configure(text_color="#616161")
-            self.lbl_status_text.configure(text=cfg["text"], text_color="#212121")
-            self.header_sub_label.configure(text=sub_text, text_color="#616161")
+            hint_col = ui_theme.resolve_color(ui_theme.TEXT_HINT)
+            self.lbl_header_info.configure(text=info_text, text_color=hint_col)
+            self.lbl_status_prefix.configure(text_color=hint_col)
+            self.lbl_status_text.configure(text=cfg["text"], text_color=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY))
+            self.header_sub_label.configure(text=sub_text, text_color=hint_col)
             self.header_label.configure(text=f"{info_text} ｜ 状態: {cfg['icon']} {cfg['text']}\n{sub_text}")
             self.btn_test_send_keep.grid_remove()
             self.btn_send_external.grid_remove()
@@ -2722,20 +2738,21 @@ class MeSAPrototypeApp(ctk.CTk):
             model_disp = f"{model_name} (実処理: 未確認)"
 
         if self.current_env == "TEST":
-            bg_color = "#ffe082"
-            main_color = "#bf360c"
+            bg_color = ui_theme.resolve_color(ui_theme.ENV_TEST_BANNER_BG)
+            main_color = ui_theme.resolve_color(ui_theme.TEXT_WARNING_DARK)
+            border_col = ui_theme.resolve_color(ui_theme.ENV_TEST_BANNER_BORDER)
             region_str = f" ｜ リージョン: {active_p.region}" if (active_p.provider in ("vertex_ai", "amivoice_bedrock") and active_p.region) else ""
             info_text = f"【テスト環境】 プロファイル: {p_name} ｜ プロバイダー: {provider_name}{region_str} ｜ モデル: {model_disp}"
             sub_text = "※実患者データの送信は禁止されています（模擬音声のみ使用可）"
             self.header_frame.configure(
                 fg_color=bg_color,
-                border_color="#ffd54f",
+                border_color=border_col,
                 border_width=1,
             )
             self._draw_status_indicator(cfg["label_color"], bg_color)
             self.lbl_header_info.configure(text=info_text, text_color=main_color)
             self.lbl_status_prefix.configure(text_color=main_color)
-            self.lbl_status_text.configure(text=cfg["text"], text_color="#212121")
+            self.lbl_status_text.configure(text=cfg["text"], text_color=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY))
             self.header_sub_label.configure(text=sub_text, text_color=main_color)
             self.header_label.configure(text=f"{info_text} ｜ 状態: {cfg['icon']} {cfg['text']}\n{sub_text}")
             self.btn_test_send_keep.grid()
@@ -2744,20 +2761,21 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.btn_test_send_keep.configure(state="normal")
                 self.btn_send_external.configure(state="normal")
         else:
-            bg_color = "#c8e6c9"
-            main_color = "#1b5e20"
+            bg_color = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_BG)
+            main_color = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_TEXT)
+            border_col = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_BORDER)
             region_str = f" ｜ リージョン: {active_p.region}" if active_p.region else ""
             info_text = f"【本番環境】 プロファイル: {p_name} ｜ プロバイダー: {provider_name}{region_str} ｜ モデル: {model_disp}"
             sub_text = "音声削除ポリシー: SOAP受領時に音声自動削除 ｜ 終了時に残存本番音声の削除"
             self.header_frame.configure(
                 fg_color=bg_color,
-                border_color="#a5d6a7",
+                border_color=border_col,
                 border_width=1,
             )
             self._draw_status_indicator(cfg["label_color"], bg_color)
             self.lbl_header_info.configure(text=info_text, text_color=main_color)
             self.lbl_status_prefix.configure(text_color=main_color)
-            self.lbl_status_text.configure(text=cfg["text"], text_color="#212121")
+            self.lbl_status_text.configure(text=cfg["text"], text_color=ui_theme.resolve_color(ui_theme.TEXT_PRIMARY))
             self.header_sub_label.configure(text=sub_text, text_color=main_color)
             self.header_label.configure(text=f"{info_text} ｜ 状態: {cfg['icon']} {cfg['text']}\n{sub_text}")
             self.btn_test_send_keep.grid_remove()
@@ -2779,12 +2797,12 @@ class MeSAPrototypeApp(ctk.CTk):
         host_api = settings_dict.get("input_hostapi") if settings_dict else None
         history = settings_dict.get("test_history", []) if settings_dict else []
 
-        c_green = "#00d26a"   # 確認済み
-        c_yellow = "#fcd53f"  # 未確認
-        c_red = "#f8312f"     # 失敗
-        c_gray = "#bfbfbf"    # 既定
+        c_green = ui_theme.resolve_color(ui_theme.DOT_GREEN)
+        c_yellow = ui_theme.resolve_color(ui_theme.DOT_YELLOW)
+        c_red = ui_theme.resolve_color(ui_theme.DOT_RED)
+        c_gray = ui_theme.resolve_color(ui_theme.DOT_GRAY)
 
-        bg_col = "#f5f6f8"
+        bg_col = ui_theme.resolve_color(ui_theme.BG_WINDOW)
 
         if not mic_name:
             disp_name = "(既定のマイク)"
@@ -2852,6 +2870,7 @@ class MeSAPrototypeApp(ctk.CTk):
         top.title("AI接続テスト未実施の警告")
         top.geometry("580x320")
         top.resizable(False, False)
+        top.configure(fg_color=ui_theme.BG_WINDOW)
         top.transient(self)
         if getattr(sys, "frozen", False) or not os.environ.get("MESA_TEST_MODE"):
             try:
@@ -2879,7 +2898,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top,
             text=f"⚠️ AI接続状態が未確認です (状態: {st_text})",
             font=app_font(size=14, weight="bold"),
-            text_color="#d97706",
+            text_color=ui_theme.TEXT_WARNING,
         ).pack(padx=16, pady=(18, 8))
 
         ctk.CTkLabel(
@@ -2920,9 +2939,9 @@ class MeSAPrototypeApp(ctk.CTk):
             text="接続設定を確認する",
             width=140,
             height=36,
-            fg_color="#1565c0",
-            hover_color="#0d47a1",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_BLUE_DARK,
+            hover_color=ui_theme.ACCENT_BLUE_DARK_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             font=app_font(size=11, weight="bold"),
             command=on_check_settings,
         ).pack(side="left", padx=6)
@@ -2932,10 +2951,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="録音を中止する",
             width=120,
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=1,
             font=app_font(size=11, weight="bold"),
             command=on_cancel,
@@ -2946,9 +2965,9 @@ class MeSAPrototypeApp(ctk.CTk):
             text="注意して録音を続ける",
             width=160,
             height=36,
-            fg_color="#ef6c00",
-            hover_color="#e65100",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_ORANGE,
+            hover_color=ui_theme.ACCENT_ORANGE_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             font=app_font(size=11, weight="bold"),
             command=on_proceed_anyway,
         ).pack(side="left", padx=6)
@@ -3200,18 +3219,18 @@ class MeSAPrototypeApp(ctk.CTk):
         if is_ready:
             self.btn_start_record.configure(
                 text="● 録音開始",
-                fg_color="#ffebee",
-                hover_color="#ffcdd2",
-                text_color="#b71c1c",
-                border_color="#c62828",
+                fg_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_BG),
+                hover_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_HOVER),
+                text_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_TEXT),
+                border_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_BORDER),
             )
         else:
             self.btn_start_record.configure(
                 text="⚠️ 録音不可（クリックで確認）",
-                fg_color="#fff3e0",
-                hover_color="#ffe0b2",
-                text_color="#e65100",
-                border_color="#fb8c00",
+                fg_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_BG),
+                hover_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_HOVER),
+                text_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_TEXT),
+                border_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_BORDER),
             )
 
     def _on_record_start(self):
@@ -3307,9 +3326,9 @@ class MeSAPrototypeApp(ctk.CTk):
         self.btn_start_record.configure(state="disabled")
         self.btn_stop_record.configure(
             state="normal",
-            fg_color="#eceff1",
-            text_color="#212121",
-            border_color="#263238",
+            fg_color=ui_theme.BG_TRACK_MUTED,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_DARK_BTN,
             border_width=2,
         )
         self.btn_play_selected.configure(state="disabled")
@@ -3350,8 +3369,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self._update_record_button_state()
         self.btn_stop_record.configure(
             state="disabled",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
             border_width=1,
         )
         self.btn_play_selected.configure(state="normal")
@@ -3441,7 +3460,7 @@ class MeSAPrototypeApp(ctk.CTk):
             self._last_vol_warning_state = "clipping"
             self.lbl_volume_warning.configure(
                 text="⚠️ 音量が大きすぎます（クリッピング警告）",
-                text_color="#d32f2f",
+                text_color=ui_theme.TEXT_ERROR,
             )
             return
 
@@ -3452,7 +3471,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 self._last_vol_warning_state = "silent"
                 self.lbl_volume_warning.configure(
                     text="⚠️ 音声が入力されていません\n（ミュート・マイク選択を確認）",
-                    text_color="#bf360c",
+                    text_color=ui_theme.TEXT_WARNING_DARK,
                 )
             else:
                 self._last_vol_warning_state = "normal"
@@ -3527,8 +3546,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self._update_record_button_state()
         self.btn_stop_record.configure(
             state="disabled",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
         )
         for btn in getattr(self, "settings_buttons", []):
             btn.configure(state="normal")
@@ -3594,6 +3613,7 @@ class MeSAPrototypeApp(ctk.CTk):
         top.title("未コピーカルテの警告")
         top.geometry("480x230")
         top.resizable(False, False)
+        top.configure(fg_color=ui_theme.BG_WINDOW)
         top.transient(self)
         top.grab_set()
 
@@ -3601,7 +3621,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top,
             text="⚠️ 生成されたカルテ下書きがコピーされていません",
             font=app_font(size=14, weight="bold"),
-            text_color="#f59e0b",
+            text_color=ui_theme.TEXT_WARNING,
         ).pack(padx=16, pady=(20, 8))
 
         ctk.CTkLabel(
@@ -3636,10 +3656,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="戻る (カルテを確認)",
             width=150,
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -3651,10 +3671,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="破棄して続行",
             width=130,
             height=36,
-            fg_color="#c62828",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
-            border_color="#b71c1c",
+            fg_color=ui_theme.ACCENT_DANGER,
+            hover_color=ui_theme.ACCENT_DANGER_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_DANGER_HOVER,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -3819,7 +3839,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
                 self.btn_play_selected.configure(state="disabled")
                 self.btn_stop_playback.configure(
-                    state="normal", text_color="#212121", border_color="#424242"
+                    state="normal", text_color=ui_theme.TEXT_PRIMARY, border_color=ui_theme.BORDER_SLATE
                 )
                 if hasattr(self, "btn_delete_selected"):
                     self.btn_delete_selected.configure(state="disabled")
@@ -3876,8 +3896,8 @@ class MeSAPrototypeApp(ctk.CTk):
         self.btn_play_selected.configure(state="normal")
         self.btn_stop_playback.configure(
             state="disabled",
-            text_color="#9e9e9e",
-            border_color="#bdbdbd",
+            text_color=ui_theme.TEXT_DISABLED,
+            border_color=ui_theme.BORDER_MUTED,
         )
         if hasattr(self, "btn_delete_selected"):
             self.btn_delete_selected.configure(state="normal")
@@ -4353,7 +4373,99 @@ class MeSAPrototypeApp(ctk.CTk):
                 parent=self,
             )
 
+    def _resolve_startup_appearance_mode(self) -> str:
+        """起動時の外観モードを決定する（通常起動は保存値/既定 system、自動テスト未指定時は light）。"""
+        is_test = _is_test_automation_mode()
+        default_mode = "light" if is_test else ui_theme.DEFAULT_APPEARANCE_MODE
+        cm = getattr(self, "config_manager", None)
+        if cm is None:
+            return default_mode
+        try:
+            if is_test and hasattr(cm, "load_app_settings_with_status"):
+                raw_settings, _st, _det = cm.load_app_settings_with_status()
+                if isinstance(raw_settings, dict) and "appearance_mode" in raw_settings:
+                    return ui_theme.normalize_appearance_mode(raw_settings.get("appearance_mode"), default="light")
+                return "light"
+            if hasattr(cm, "get_ui_preferences"):
+                prefs = cm.get_ui_preferences()
+                if isinstance(prefs, dict):
+                    return ui_theme.normalize_appearance_mode(prefs.get("appearance_mode"), default=default_mode)
+        except Exception:
+            pass
+        return default_mode
+
+    def _reapply_soap_text_tags(self) -> None:
+        """SOAP テキストエリア内の tk.Text タグ色を現在の外観モードへ再適用する。"""
+        if not hasattr(self, "text_result") or self.text_result is None:
+            return
+        try:
+            tb = self.text_result._textbox
+            tb.tag_configure("initial_credo", foreground=ui_theme.resolve_color(ui_theme.CREDO_TEXT))
+            tb.tag_configure("credo_acrostic", foreground=ui_theme.resolve_color(ui_theme.CREDO_ACROSTIC))
+            tb.tag_configure(
+                "unclear_paren",
+                background=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_PAREN_BG),
+                foreground=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_PAREN_FG),
+            )
+            tb.tag_configure(
+                "unclear_keyword",
+                background=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_BG),
+                foreground=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_FG),
+            )
+        except Exception:
+            pass
+
+    def _reapply_status_bar_theme(self) -> None:
+        """下部ステータスバーの現在メッセージ文字色を現在テーマへ再適用する。"""
+        if not hasattr(self, "status_label") or self.status_label is None:
+            return
+        try:
+            cur_text = str(self.status_label.cget("text"))
+            self.set_status(
+                cur_text,
+                level=getattr(self, "_last_status_level", "normal"),
+                text_color=getattr(self, "_last_status_custom_color", None),
+            )
+        except Exception:
+            pass
+
+    def _refresh_theme_widgets(self) -> None:
+        """外観モード切替時に tk / ttk および動的色ウィジェット全体を即時再描画する。"""
+        ui_theme.apply_ttk_theme()
+        if hasattr(self, "listbox") and self.listbox is not None:
+            ui_theme.apply_tk_listbox_theme(self.listbox)
+            try:
+                self.refresh_records_list()
+            except Exception:
+                pass
+        if hasattr(self, "header_frame") and self.header_frame is not None:
+            try:
+                self.update_header()
+            except Exception:
+                pass
+        if hasattr(self, "main_mic_canvas") and self.main_mic_canvas is not None:
+            try:
+                self._update_main_mic_display()
+            except Exception:
+                pass
+        self._reapply_soap_text_tags()
+        self._reapply_status_bar_theme()
+        if getattr(self, "mini_gui", None) is not None:
+            try:
+                self.mini_gui.refresh_theme()
+            except Exception:
+                pass
+
+    def apply_ui_appearance_mode(self, mode: Optional[str]) -> str:
+        """外観モードを即時適用し、メイン画面・miniGUI・tk/ttk 要素を同期更新する。"""
+        normalized = ui_theme.apply_appearance_mode(mode)
+        self._current_appearance_mode = normalized
+        self._refresh_theme_widgets()
+        return normalized
+
     def _on_other_settings_saved(self, prefs: dict):
+        if isinstance(prefs, dict) and "appearance_mode" in prefs:
+            self.apply_ui_appearance_mode(prefs.get("appearance_mode"))
         self._apply_hotkey_preferences(prefs)
         if self.mini_gui is not None:
             self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
@@ -4365,12 +4477,14 @@ class MeSAPrototypeApp(ctk.CTk):
         hotkey_results = None
         if "general_settings" in applied_sections:
             prefs = self.config_manager.get_ui_preferences()
+            self.apply_ui_appearance_mode(prefs.get("appearance_mode"))
             self._apply_hotkey_preferences(prefs)
             if self.hotkey_manager is not None:
                 hotkey_results = self.hotkey_manager.last_results
             if self.mini_gui is not None:
                 self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
                 self.mini_gui.set_layout(str(prefs.get("minigui_layout", "vertical")))
+                self.mini_gui.refresh_theme()
         self.set_status("設定バックアップをインポートしました", level="normal")
         return hotkey_results
 
@@ -5800,7 +5914,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self.clipboard_clear()
         self.clipboard_append(content)
         self.has_unsaved_soap = False
-        self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color="#1b5e20")
+        self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color=ui_theme.ACCENT_SUCCESS_HOVER)
         self.set_status("クリップボードにカルテ下書きをコピーしました", level="success")
         old_after_id = getattr(self, "_copy_reset_after_id", None)
         if old_after_id:
@@ -5816,7 +5930,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
             try:
                 if self.winfo_exists() and hasattr(self, "btn_copy") and self.btn_copy.winfo_exists():
-                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color="#2e7d32")
+                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color=ui_theme.ACCENT_SUCCESS)
             except Exception:
                 pass
 
@@ -5895,6 +6009,7 @@ class MeSAPrototypeApp(ctk.CTk):
         top.title("録音中の終了確認")
         top.geometry("460x200")
         top.resizable(False, False)
+        top.configure(fg_color=ui_theme.BG_WINDOW)
         top.transient(self)
         top.grab_set()
 
@@ -5902,7 +6017,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top,
             text="録音中の終了確認",
             font=app_font(size=14, weight="bold"),
-            text_color="#c62828",
+            text_color=ui_theme.TEXT_ERROR,
         ).pack(padx=16, pady=(16, 6))
 
         ctk.CTkLabel(
@@ -5948,10 +6063,10 @@ class MeSAPrototypeApp(ctk.CTk):
             width=160,
             command=on_cancel,
             font=app_font(size=13),
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
         )
@@ -5963,10 +6078,10 @@ class MeSAPrototypeApp(ctk.CTk):
             width=140,
             command=on_discard_and_exit,
             font=app_font(size=13, weight="bold"),
-            fg_color="#c62828",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
-            border_color="#8e0000",
+            fg_color=ui_theme.ACCENT_DANGER,
+            hover_color=ui_theme.ACCENT_DANGER_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_DANGER_BORDER,
             border_width=1,
             corner_radius=4,
         )
@@ -6001,6 +6116,7 @@ class MeSAPrototypeApp(ctk.CTk):
         top.title("本番環境の録音クリーンアップ確認")
         top.geometry("520x260")
         top.resizable(False, False)
+        top.configure(fg_color=ui_theme.BG_WINDOW)
         top.transient(self)
         top.grab_set()
 
@@ -6008,7 +6124,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top,
             text=f"本番環境の内部録音が {len(prod_recordings)} 件残っています",
             font=app_font(size=14, weight="bold"),
-            text_color="#1b5e20",
+            text_color=ui_theme.TEXT_SUCCESS,
         ).pack(padx=16, pady=(20, 8))
 
         ctk.CTkLabel(
@@ -6074,8 +6190,8 @@ class MeSAPrototypeApp(ctk.CTk):
                     yes_text="戻る（他ソフトを閉じて再試行）",
                     no_text="リスクを承諾して終了",
                     icon_type="warning",
-                    btn_primary_color="#1565c0",
-                    btn_primary_hover="#0d47a1",
+                    btn_primary_color=ui_theme.ACCENT_BLUE_DARK,
+                    btn_primary_hover=ui_theme.ACCENT_BLUE_DARK_HOVER,
                 )
                 if cancel_and_return:
                     self.set_status(
@@ -6096,10 +6212,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="戻る",
             width=120,
             height=36,
-            fg_color="#fafafa",
-            hover_color="#e0e0e0",
-            text_color="#212121",
-            border_color="#616161",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_LIGHT,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.BORDER_STRONG,
             border_width=2,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
@@ -6111,10 +6227,10 @@ class MeSAPrototypeApp(ctk.CTk):
             text="削除して終了",
             width=150,
             height=36,
-            fg_color="#c62828",
-            hover_color="#b71c1c",
-            text_color="#ffffff",
-            border_color="#8e0000",
+            fg_color=ui_theme.ACCENT_DANGER,
+            hover_color=ui_theme.ACCENT_DANGER_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
+            border_color=ui_theme.ACCENT_DANGER_BORDER,
             border_width=1,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
