@@ -13,6 +13,7 @@ Zero third-party dependencies beyond already-bundled CustomTkinter / Tkinter.
 
 from __future__ import annotations
 
+import tkinter as tk
 from tkinter import ttk
 from typing import Optional, Tuple, Union
 
@@ -379,6 +380,8 @@ TTK_SCROLL_ARROW: Tuple[str, str] = ("#475569", "#cbd5e1")
 
 def apply_ttk_theme(mode: Optional[str] = None) -> None:
     """Configure unified ttk clam theme and styles for Treeview and Scrollbars."""
+    if tk._default_root is None:
+        return
     eff = get_effective_mode(mode)
     try:
         style = ttk.Style()

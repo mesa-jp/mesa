@@ -59,6 +59,12 @@ class TestUiThemeCore(unittest.TestCase):
         self.assertEqual(ui_theme.resolve_color(ui_theme.BG_WINDOW, mode="dark"), "#11161d")
         self.assertEqual(ui_theme.resolve_color("#123456", mode="dark"), "#123456")
 
+    def test_apply_ttk_theme_skips_when_no_default_root(self):
+        with patch.object(ui_theme.tk, "_default_root", None), \
+             patch.object(ui_theme.ttk, "Style") as mock_style:
+            ui_theme.apply_ttk_theme("dark")
+            mock_style.assert_not_called()
+
     def test_clinical_tokens_light_compat_and_dark_wcag_contrast(self):
         # Exact light-mode compatibility for critical banners/buttons/badges
         self.assertEqual(ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_BG, "light"), "#c8e6c9")
