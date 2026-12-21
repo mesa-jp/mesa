@@ -5165,6 +5165,11 @@ class MeSAPrototypeApp(ctk.CTk):
             self.logger.info(
                 f"[監査ログ] 復旧音声を確定署名して送信許可: ファイル={fname}, 昇格先={recheck_status.value}"
             )
+            try:
+                if hasattr(self, "refresh_records_list"):
+                    self.refresh_records_list()
+            except Exception as ref_err:
+                self.logger.warning(f"復旧音声昇格後の一覧再描画に失敗: {get_safe_error_summary(ref_err)}")
 
         # 3. UI 送信中状態への移行
         is_two_stage = is_two_stage_profile(snapshot_profile)

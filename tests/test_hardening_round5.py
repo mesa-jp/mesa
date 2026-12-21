@@ -62,16 +62,36 @@ class TestHotkeyManagerHardeningRound5(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Win32HotkeyBackend only")
     def test_poll_hotkey_ids_respects_max_poll_messages(self) -> None:
         backend = hotkey_manager.Win32HotkeyBackend()
-        calls = {"n": 0}
-
-        def always_hit(*args):
-            calls["n"] += 1
-            return 1
-
-        with patch.object(backend._user32, "PeekMessageW", side_effect=always_hit):
-            hits = backend.poll_hotkey_ids()
+        total = hotkey_manager.MAX_POLL_MESSAGES + 10
+        for i in range(total):
+            backend._hit_queue.put_nowait(0x4D01 + (i % 2))
+        hits = backend.poll_hotkey_ids()
         self.assertEqual(len(hits), hotkey_manager.MAX_POLL_MESSAGES)
-        self.assertEqual(calls["n"], hotkey_manager.MAX_POLL_MESSAGES)
+        remaining = backend.poll_hotkey_ids()
+        self.assertEqual(len(remaining), 10)
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32HotkeyBackend only")
+    def test_dedicated_thread_delivers_wm_hotkey_and_closes_cleanly(self) -> None:
+        backend = hotkey_manager.Win32HotkeyBackend()
+        try:
+            self.assertTrue(backend._ensure_thread())
+            tid = backend._thread_id
+            self.assertIsNotNone(tid)
+            posted = bool(backend._user32.PostThreadMessageW(tid, hotkey_manager.WM_HOTKEY, 0x4D01, 0))
+            self.assertTrue(posted)
+            # Wait briefly for worker thread to enqueue WM_HOTKEY
+            import time
+            deadline = time.monotonic() + 2.0
+            hits = []
+            while time.monotonic() < deadline and not hits:
+                hits = backend.poll_hotkey_ids()
+                if not hits:
+                    time.sleep(0.01)
+            self.assertEqual(hits, [0x4D01])
+        finally:
+            backend.close()
+        self.assertIsNone(backend._thread)
+        self.assertIsNone(backend._thread_id)
 
 
 class TestMiniGuiHardeningRound5(unittest.TestCase):
