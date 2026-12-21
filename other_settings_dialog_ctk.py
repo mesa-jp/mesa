@@ -37,6 +37,7 @@ from settings_transfer import (
     export_settings_backup,
     parse_and_validate_backup,
 )
+import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
 AUTHOR_COPYRIGHT = "© MZCMYK"
@@ -69,16 +70,16 @@ def open_local_path_safely(path: Path) -> None:
         subprocess.Popen(["xdg-open", target])
 
 
-def _format_hotkey_status(result: Optional[HotkeyRegistrationResult], enabled: bool) -> tuple[str, str]:
+def _format_hotkey_status(result: Optional[HotkeyRegistrationResult], enabled: bool) -> tuple[str, ui_theme.ColorToken]:
     if not enabled:
-        return "（無効）", "#6b7280"
+        return "（無効）", ui_theme.TEXT_MUTED
     if result is None:
-        return "（保存後に反映）", "#6b7280"
+        return "（保存後に反映）", ui_theme.TEXT_MUTED
     if result.registered:
-        return "（登録済み）", "#1b5e20"
+        return "（登録済み）", ui_theme.TEXT_SUCCESS
     if result.message:
-        return f"（未登録: {result.message}）", "#bf360c"
-    return "（未登録）", "#bf360c"
+        return f"（未登録: {result.message}）", ui_theme.TEXT_WARNING_DARK
+    return "（未登録）", ui_theme.TEXT_WARNING_DARK
 
 
 class OtherSettingsDialog(ctk.CTkToplevel):
@@ -102,9 +103,9 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self._copy_reset_after_id: Optional[str] = None
 
         self.title("その他設定・情報")
-        self.geometry("620x540")
+        self.geometry("620x616")
         self.resizable(False, False)
-        self.configure(fg_color="#f5f6f8")
+        self.configure(fg_color=ui_theme.BG_WINDOW)
         self.transient(parent)
         self.grab_set()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -121,6 +122,9 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.var_hk_minigui = ctk.BooleanVar(value=bool(prefs["hotkey_minigui_enabled"]))
         self.var_topmost = ctk.BooleanVar(value=bool(prefs["minigui_topmost"]))
         self.var_layout = ctk.StringVar(value=str(prefs["minigui_layout"]))
+        self.var_appearance = ctk.StringVar(
+            value=ui_theme.normalize_appearance_mode(prefs.get("appearance_mode", ui_theme.DEFAULT_APPEARANCE_MODE))
+        )
 
         self._build_ui()
         self._center_on_parent()
@@ -143,8 +147,8 @@ class OtherSettingsDialog(ctk.CTkToplevel):
     def _make_card(self, parent, title: str, *, header_note: str = "") -> ctk.CTkFrame:
         card = ctk.CTkFrame(
             parent,
-            fg_color="#ffffff",
-            border_color="#d1d5db",
+            fg_color=ui_theme.BG_SURFACE,
+            border_color=ui_theme.BORDER_DEFAULT,
             border_width=1,
             corner_radius=6,
         )
@@ -155,7 +159,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             header,
             text=title,
             font=_app_font(size=13, weight="bold"),
-            text_color="#1f2937",
+            text_color=ui_theme.TEXT_HEADING,
             anchor="w",
         ).pack(side="left")
         if header_note:
@@ -163,7 +167,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
                 header,
                 text=header_note,
                 font=_app_font(size=11),
-                text_color="#6b7280",
+                text_color=ui_theme.TEXT_MUTED,
                 anchor="e",
             ).pack(side="right")
         return card
@@ -178,9 +182,9 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             text="保存して閉じる",
             height=34,
             width=138,
-            fg_color="#1d4ed8",
-            hover_color="#1e40af",
-            text_color="#ffffff",
+            fg_color=ui_theme.ACCENT_BLUE_DEEP,
+            hover_color=ui_theme.ACCENT_BLUE_DEEP_HOVER,
+            text_color=ui_theme.TEXT_ON_ACCENT,
             font=_app_font(size=12, weight="bold"),
             command=self._on_save_and_close,
         ).pack(side="right", padx=(8, 0))
@@ -190,10 +194,10 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             text="キャンセル",
             height=34,
             width=110,
-            fg_color="#fafafa",
-            hover_color="#e5e7eb",
-            text_color="#374151",
-            border_color="#9ca3af",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_NEUTRAL,
+            text_color=ui_theme.TEXT_SUBTITLE,
+            border_color=ui_theme.BORDER_INPUT,
             border_width=1,
             font=_app_font(size=12),
             command=self._close,
@@ -212,7 +216,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             text="録音開始／終了（Ctrl + Alt + R）を有効にする",
             variable=self.var_hk_record,
             font=_app_font(size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.chk_hk_record.pack(side="left")
         r_txt, r_col = _format_hotkey_status(
@@ -234,7 +238,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             text="miniGUI 切替（Ctrl + Alt + M）を有効にする",
             variable=self.var_hk_minigui,
             font=_app_font(size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.chk_hk_minigui.pack(side="left")
         m_txt, m_col = _format_hotkey_status(
@@ -253,11 +257,47 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             card_hk,
             text="※ Ctrl+Alt+R は開始・終了のトグル動作です。他アプリと競合時は登録をスキップします。",
             font=_app_font(size=11),
-            text_color="#6b7280",
+            text_color=ui_theme.TEXT_MUTED,
             anchor="w",
         ).pack(fill="x", padx=12, pady=(2, 8))
 
-        # 2. miniGUI display preferences
+        # 2. Appearance theme (Step 3)
+        card_theme = self._make_card(
+            wrapper,
+            "外観テーマ",
+            header_note="※ 保存時にメイン画面・miniGUI へ即時反映",
+        )
+        theme_row = ctk.CTkFrame(card_theme, fg_color="transparent")
+        theme_row.pack(fill="x", padx=12, pady=(2, 9))
+        self.rb_theme_system = ctk.CTkRadioButton(
+            theme_row,
+            text="システム連動（推奨）",
+            variable=self.var_appearance,
+            value="system",
+            font=_app_font(size=12),
+            text_color=ui_theme.TEXT_PRIMARY,
+        )
+        self.rb_theme_system.pack(side="left", padx=(0, 16))
+        self.rb_theme_light = ctk.CTkRadioButton(
+            theme_row,
+            text="ライト",
+            variable=self.var_appearance,
+            value="light",
+            font=_app_font(size=12),
+            text_color=ui_theme.TEXT_PRIMARY,
+        )
+        self.rb_theme_light.pack(side="left", padx=(0, 16))
+        self.rb_theme_dark = ctk.CTkRadioButton(
+            theme_row,
+            text="ダーク",
+            variable=self.var_appearance,
+            value="dark",
+            font=_app_font(size=12),
+            text_color=ui_theme.TEXT_PRIMARY,
+        )
+        self.rb_theme_dark.pack(side="left")
+
+        # 3. miniGUI display preferences
         card_mini = self._make_card(
             wrapper,
             "miniGUI 表示",
@@ -269,7 +309,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             text="miniGUI を常に最前面に固定する",
             variable=self.var_topmost,
             font=_app_font(size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.chk_topmost.pack(anchor="w", padx=12, pady=(2, 5))
 
@@ -279,7 +319,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             layout_row,
             text="レイアウト:",
             font=_app_font(size=12, weight="bold"),
-            text_color="#374151",
+            text_color=ui_theme.TEXT_SUBTITLE,
         ).pack(side="left", padx=(0, 10))
         self.rb_vertical = ctk.CTkRadioButton(
             layout_row,
@@ -287,7 +327,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             variable=self.var_layout,
             value="vertical",
             font=_app_font(size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.rb_vertical.pack(side="left", padx=(0, 16))
         self.rb_horizontal = ctk.CTkRadioButton(
@@ -296,17 +336,17 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             variable=self.var_layout,
             value="horizontal",
             font=_app_font(size=12),
-            text_color="#212121",
+            text_color=ui_theme.TEXT_PRIMARY,
         )
         self.rb_horizontal.pack(side="left")
 
-        # 3. Settings backup (no duplicate API-key-free label in title)
+        # 4. Settings backup (no duplicate API-key-free label in title)
         card_backup = self._make_card(wrapper, "設定のエクスポート／インポート")
         ctk.CTkLabel(
             card_backup,
             text="対象: プロンプト・補助辞書・一般設定（API キー・プロファイル・録音データ・同意履歴は除外）",
             font=_app_font(size=11),
-            text_color="#4b5563",
+            text_color=ui_theme.TEXT_TERTIARY,
             wraplength=564,
             justify="left",
             anchor="w",
@@ -318,10 +358,10 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             btn_backup_row,
             text="設定をエクスポート...",
             height=30,
-            fg_color="#fafafa",
-            hover_color="#e5e7eb",
-            text_color="#212121",
-            border_color="#6b7280",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_NEUTRAL,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.TEXT_MUTED,
             border_width=1,
             font=_app_font(size=12, weight="bold"),
             command=self._on_export_settings,
@@ -331,17 +371,17 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             btn_backup_row,
             text="設定をインポート...",
             height=30,
-            fg_color="#fafafa",
-            hover_color="#e5e7eb",
-            text_color="#212121",
-            border_color="#6b7280",
+            fg_color=ui_theme.BG_SURFACE_SUBTLE,
+            hover_color=ui_theme.BG_HOVER_NEUTRAL,
+            text_color=ui_theme.TEXT_PRIMARY,
+            border_color=ui_theme.TEXT_MUTED,
             border_width=1,
             font=_app_font(size=12, weight="bold"),
             command=self._on_import_settings,
         )
         self.btn_import.pack(side="left")
 
-        # 4. Support & Info
+        # 5. Support & Info
         card_info = self._make_card(wrapper, "サポート・情報")
         link_row = ctk.CTkFrame(card_info, fg_color="transparent")
         link_row.pack(fill="x", padx=12, pady=(1, 6))
@@ -355,10 +395,10 @@ class OtherSettingsDialog(ctk.CTkToplevel):
                 link_row,
                 text=label,
                 height=28,
-                fg_color="#f3f4f6",
-                hover_color="#e5e7eb",
-                text_color="#1f2937",
-                border_color="#9ca3af",
+                fg_color=ui_theme.BG_NEUTRAL_BTN,
+                hover_color=ui_theme.BG_HOVER_NEUTRAL,
+                text_color=ui_theme.TEXT_HEADING,
+                border_color=ui_theme.BORDER_INPUT,
                 border_width=1,
                 font=_app_font(size=11, weight="bold"),
                 command=cmd,
@@ -370,17 +410,17 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             contact_row,
             text=f"{AUTHOR_COPYRIGHT}  ｜  連絡先: {AUTHOR_CONTACT_EMAIL}",
             font=_app_font(size=12),
-            text_color="#374151",
+            text_color=ui_theme.TEXT_SUBTITLE,
         ).pack(side="left")
         self.btn_copy_email = ctk.CTkButton(
             contact_row,
             text="コピー",
             width=64,
             height=24,
-            fg_color="#eff6ff",
-            hover_color="#dbeafe",
-            text_color="#1d4ed8",
-            border_color="#93c5fd",
+            fg_color=ui_theme.TINT_BLUE_LIGHT_BG,
+            hover_color=ui_theme.TINT_BLUE_LIGHT_HOVER,
+            text_color=ui_theme.TINT_BLUE_LIGHT_TEXT,
+            border_color=ui_theme.TINT_BLUE_LIGHT_BORDER,
             border_width=1,
             font=_app_font(size=11, weight="bold"),
             command=self._on_copy_email,
@@ -391,16 +431,18 @@ class OtherSettingsDialog(ctk.CTkToplevel):
             card_info,
             text="※ お問い合わせに患者情報・実音声・API キー等は含めないでください。",
             font=_app_font(size=11),
-            text_color="#6b7280",
+            text_color=ui_theme.TEXT_MUTED,
             anchor="w",
         ).pack(fill="x", padx=12, pady=(0, 8))
 
-        # Auto-fit height if system font / DPI scaling requires slightly more room
+        # Auto-fit height within screen bounds if system font / DPI scaling requires more room
         try:
             self.update_idletasks()
             req_h = self.winfo_reqheight()
-            if req_h > 540:
-                self.geometry(f"620x{req_h}")
+            sh = int(self.winfo_screenheight() or 900)
+            max_h = max(480, sh - 72)
+            final_h = min(max_h, max(616, req_h))
+            self.geometry(f"620x{final_h}")
         except Exception:
             pass
 
@@ -444,6 +486,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
                 hotkey_minigui_enabled=bool(self.var_hk_minigui.get()),
                 minigui_topmost=bool(self.var_topmost.get()),
                 minigui_layout=str(self.var_layout.get()),
+                appearance_mode=str(self.var_appearance.get()),
             )
         except Exception as e:
             messagebox.show_error(
@@ -532,6 +575,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.var_hk_minigui.set(bool(prefs["hotkey_minigui_enabled"]))
         self.var_topmost.set(bool(prefs["minigui_topmost"]))
         self.var_layout.set(str(prefs["minigui_layout"]))
+        self.var_appearance.set(ui_theme.normalize_appearance_mode(prefs.get("appearance_mode")))
 
         if self._on_backup_imported is not None:
             updated_results = self._on_backup_imported(applied)

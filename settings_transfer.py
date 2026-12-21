@@ -36,9 +36,11 @@ EXPORTABLE_GENERAL_SETTING_KEYS: tuple[str, ...] = (
     "hotkey_minigui_enabled",
     "minigui_topmost",
     "minigui_layout",
+    "appearance_mode",
 )
 
 VALID_MINIGUI_LAYOUTS = ("vertical", "horizontal")
+VALID_APPEARANCE_MODES = ("system", "light", "dark")
 
 # Forbidden key fragments anywhere inside the JSON payload (case-insensitive)
 FORBIDDEN_KEY_FRAGMENTS: tuple[str, ...] = (
@@ -66,6 +68,7 @@ GENERAL_SETTING_LABELS: Dict[str, str] = {
     "hotkey_minigui_enabled": "miniGUI 切替ショートカット（Ctrl+Alt+M）",
     "minigui_topmost": "miniGUI 最前面固定",
     "minigui_layout": "miniGUI レイアウト（縦長/横長）",
+    "appearance_mode": "外観テーマ（システム/ライト/ダーク）",
 }
 
 
@@ -207,6 +210,11 @@ def _validate_general_settings_section(raw: Any) -> dict:
             if value not in VALID_MINIGUI_LAYOUTS:
                 raise SettingsTransferError(f"一般設定 minigui_layout の値が不正です: {value}")
             cleaned[key] = value
+        elif key == "appearance_mode":
+            norm_mode = value.strip().lower() if isinstance(value, str) else ""
+            if norm_mode not in VALID_APPEARANCE_MODES:
+                raise SettingsTransferError(f"一般設定 appearance_mode の値が不正です: {value}")
+            cleaned[key] = norm_mode
         else:
             if not isinstance(value, bool):
                 raise SettingsTransferError(f"一般設定 {key} が真偽値ではありません。")
