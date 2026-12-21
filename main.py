@@ -1791,11 +1791,11 @@ class MeSAPrototypeApp(ctk.CTk):
             left,
             text="■ 録音終了",
             height=46,
-            fg_color=ui_theme.BG_TRACK_MUTED,
-            hover_color=ui_theme.BORDER_SOFT,
-            text_color=ui_theme.TEXT_DISABLED,
-            border_color=ui_theme.BORDER_MUTED,
-            border_width=1,
+            fg_color=ui_theme.BTN_DISABLED_BG,
+            hover_color=ui_theme.BTN_DISABLED_HOVER,
+            text_color=ui_theme.BTN_DISABLED_TEXT,
+            border_color=ui_theme.BTN_DISABLED_BORDER,
+            border_width=ui_theme.BTN_DISABLED_BORDER_WIDTH,
             corner_radius=4,
             font=app_font(size=14, weight="bold"),
             command=self._on_record_stop,
@@ -2067,11 +2067,11 @@ class MeSAPrototypeApp(ctk.CTk):
             ctrl_frame,
             text="■ 停止",
             height=34,
-            fg_color=ui_theme.BG_DISABLED_SUBTLE,
-            hover_color=ui_theme.BG_HOVER_LIGHT,
-            text_color=ui_theme.TEXT_DISABLED,
-            border_color=ui_theme.BORDER_MUTED,
-            border_width=1,
+            fg_color=ui_theme.BTN_DISABLED_BG,
+            hover_color=ui_theme.BTN_DISABLED_HOVER,
+            text_color=ui_theme.BTN_DISABLED_TEXT,
+            border_color=ui_theme.BTN_DISABLED_BORDER,
+            border_width=ui_theme.BTN_DISABLED_BORDER_WIDTH,
             corner_radius=4,
             font=app_font(size=12, weight="bold"),
             command=self._on_stop_playback,
@@ -2085,7 +2085,7 @@ class MeSAPrototypeApp(ctk.CTk):
             height=34,
             fg_color=ui_theme.REC_BTN_READY_BG,
             hover_color=ui_theme.REC_BTN_READY_HOVER,
-            text_color=ui_theme.TINT_RED_TEXT,
+            text_color=ui_theme.BTN_DELETE_TEXT,
             border_color=ui_theme.REC_BTN_READY_BORDER,
             border_width=1,
             corner_radius=4,
@@ -2764,9 +2764,13 @@ class MeSAPrototypeApp(ctk.CTk):
             self.header_label.configure(text=f"{info_text} ｜ 状態: {cfg['icon']} {cfg['text']}\n{sub_text}")
             self.btn_test_send_keep.grid()
             self.btn_send_external.grid()
-            if not getattr(self, "is_sending", False) and not getattr(self, "is_recording", False):
-                self.btn_test_send_keep.configure(state="normal")
-                self.btn_send_external.configure(state="normal")
+            if (
+                not getattr(self, "is_sending", False)
+                and not getattr(self, "is_recording", False)
+                and not getattr(self, "is_playing", False)
+            ):
+                self._set_button_enabled(self.btn_test_send_keep, True, "test_send_keep")
+                self._set_button_enabled(self.btn_send_external, True, "send_external")
         else:
             bg_color = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_BG)
             main_color = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_TEXT)
@@ -3219,11 +3223,102 @@ class MeSAPrototypeApp(ctk.CTk):
 
         return (True, "", "", "")
 
+    _BUTTON_ENABLED_STYLES = {
+        "open_minigui": {
+            "fg_color": ui_theme.BG_SURFACE_SUBTLE,
+            "hover_color": ui_theme.BG_HOVER_LIGHT,
+            "text_color": ui_theme.TEXT_SUBTITLE,
+            "border_color": ui_theme.BORDER_INPUT,
+            "border_width": 1,
+        },
+        "stop_record": {
+            "fg_color": ui_theme.BG_TRACK_MUTED,
+            "hover_color": ui_theme.BG_HOVER_SOFT,
+            "text_color": ui_theme.TEXT_PRIMARY,
+            "border_color": ui_theme.BORDER_DARK_BTN,
+            "border_width": 2,
+        },
+        "play_selected": {
+            "fg_color": ui_theme.BG_SURFACE_SUBTLE,
+            "hover_color": ui_theme.BG_HOVER_LIGHT,
+            "text_color": ui_theme.TEXT_PRIMARY,
+            "border_color": ui_theme.BORDER_SLATE,
+            "border_width": 1,
+        },
+        "stop_playback": {
+            "fg_color": ui_theme.BG_SURFACE_SUBTLE,
+            "hover_color": ui_theme.BG_HOVER_LIGHT,
+            "text_color": ui_theme.TEXT_PRIMARY,
+            "border_color": ui_theme.BORDER_SLATE,
+            "border_width": 1,
+        },
+        "delete_selected": {
+            "fg_color": ui_theme.REC_BTN_READY_BG,
+            "hover_color": ui_theme.REC_BTN_READY_HOVER,
+            "text_color": ui_theme.BTN_DELETE_TEXT,
+            "border_color": ui_theme.REC_BTN_READY_BORDER,
+            "border_width": 1,
+        },
+        "send_selected": {
+            "fg_color": ui_theme.BTN_PRIMARY_BG,
+            "hover_color": ui_theme.BTN_PRIMARY_HOVER,
+            "text_color": ui_theme.BTN_PRIMARY_TEXT,
+            "border_color": ui_theme.BTN_PRIMARY_BORDER,
+            "border_width": 2,
+        },
+        "cancel_send": {
+            "fg_color": ui_theme.BTN_DANGER_BG,
+            "hover_color": ui_theme.BTN_DANGER_HOVER,
+            "text_color": ui_theme.BTN_DANGER_TEXT,
+            "border_color": ui_theme.BTN_DANGER_BORDER,
+            "border_width": 2,
+        },
+        "test_send_keep": {
+            "fg_color": ui_theme.TINT_ORANGE_BG,
+            "hover_color": ui_theme.TINT_ORANGE_HOVER,
+            "text_color": ui_theme.TINT_ORANGE_TEXT,
+            "border_color": ui_theme.TINT_ORANGE_BORDER,
+            "border_width": 2,
+        },
+        "send_external": {
+            "fg_color": ui_theme.TINT_TEAL_BG,
+            "hover_color": ui_theme.TINT_TEAL_HOVER,
+            "text_color": ui_theme.TINT_TEAL_TEXT,
+            "border_color": ui_theme.TINT_TEAL_BORDER,
+            "border_width": 2,
+        },
+        "copy": {
+            "fg_color": ui_theme.BTN_SUCCESS_BG,
+            "hover_color": ui_theme.BTN_SUCCESS_HOVER,
+            "text_color": ui_theme.BTN_SUCCESS_TEXT,
+            "border_color": ui_theme.BTN_SUCCESS_BORDER,
+            "border_width": 2,
+        },
+        "settings": {
+            "fg_color": ui_theme.BG_SURFACE_SUBTLE,
+            "hover_color": ui_theme.BG_HOVER_LIGHT,
+            "text_color": ui_theme.TEXT_PRIMARY,
+            "border_color": ui_theme.BORDER_STRONG,
+            "border_width": 2,
+        },
+    }
+
+    def _set_button_enabled(self, button, enabled: bool, style_key: str, *, text: Optional[str] = None) -> None:
+        """ボタンの有効／統一無効グレーアウトスタイルを切り替える"""
+        if button is None:
+            return
+        style = self._BUTTON_ENABLED_STYLES.get(style_key, {})
+        ui_theme.apply_button_state(button, enabled, text=text, **style)
+
     def _update_record_button_state(self):
         """録音準備状況に応じて録音ボタンの見た目（通常／録音不可）を更新"""
         if not hasattr(self, "btn_start_record"):
             return
-        if getattr(self, "is_recording", False):
+        if (
+            self.__dict__.get("is_recording", False)
+            or self.__dict__.get("is_sending", False)
+            or self.__dict__.get("is_playing", False)
+        ):
             return
 
         is_ready, _, _, _ = self._check_recording_readiness()
@@ -3234,6 +3329,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 hover_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_HOVER),
                 text_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_TEXT),
                 border_color=ui_theme.resolve_color(ui_theme.REC_BTN_READY_BORDER),
+                border_width=2,
             )
         else:
             self.btn_start_record.configure(
@@ -3242,6 +3338,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 hover_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_HOVER),
                 text_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_TEXT),
                 border_color=ui_theme.resolve_color(ui_theme.REC_BTN_UNAVAILABLE_BORDER),
+                border_width=2,
             )
 
     def _on_record_start(self):
@@ -3334,24 +3431,18 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.is_recording = True
         self.logger.info("録音開始")
-        self.btn_start_record.configure(state="disabled")
-        self.btn_stop_record.configure(
-            state="normal",
-            fg_color=ui_theme.BG_TRACK_MUTED,
-            text_color=ui_theme.TEXT_PRIMARY,
-            border_color=ui_theme.BORDER_DARK_BTN,
-            border_width=2,
-        )
-        self.btn_play_selected.configure(state="disabled")
-        self.btn_send_selected.configure(state="disabled")
+        ui_theme.apply_button_state(self.btn_start_record, False)
+        self._set_button_enabled(self.btn_stop_record, True, "stop_record")
+        self._set_button_enabled(self.btn_play_selected, False, "play_selected")
+        self._set_button_enabled(self.btn_send_selected, False, "send_selected")
         if hasattr(self, "btn_delete_selected"):
-            self.btn_delete_selected.configure(state="disabled")
+            self._set_button_enabled(self.btn_delete_selected, False, "delete_selected")
         if hasattr(self, "btn_test_send_keep"):
-            self.btn_test_send_keep.configure(state="disabled")
+            self._set_button_enabled(self.btn_test_send_keep, False, "test_send_keep")
         if hasattr(self, "btn_send_external"):
-            self.btn_send_external.configure(state="disabled")
+            self._set_button_enabled(self.btn_send_external, False, "send_external")
         for btn in getattr(self, "settings_buttons", []):
-            btn.configure(state="disabled")
+            self._set_button_enabled(btn, False, "settings")
 
         self.timer_seconds = 0
         self._silence_started_at = None
@@ -3378,22 +3469,17 @@ class MeSAPrototypeApp(ctk.CTk):
         self.logger.info(f"録音停止 (録音時間: {dur:.1f}秒)")
         self.btn_start_record.configure(state="normal")
         self._update_record_button_state()
-        self.btn_stop_record.configure(
-            state="disabled",
-            text_color=ui_theme.TEXT_DISABLED,
-            border_color=ui_theme.BORDER_MUTED,
-            border_width=1,
-        )
-        self.btn_play_selected.configure(state="normal")
-        self.btn_send_selected.configure(state="normal")
+        self._set_button_enabled(self.btn_stop_record, False, "stop_record")
+        self._set_button_enabled(self.btn_play_selected, True, "play_selected")
+        self._set_button_enabled(self.btn_send_selected, True, "send_selected")
         if hasattr(self, "btn_delete_selected"):
-            self.btn_delete_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_delete_selected, True, "delete_selected")
         if hasattr(self, "btn_test_send_keep"):
-            self.btn_test_send_keep.configure(state="normal" if self.current_env == "TEST" else "disabled")
+            self._set_button_enabled(self.btn_test_send_keep, self.current_env == "TEST", "test_send_keep")
         if hasattr(self, "btn_send_external"):
-            self.btn_send_external.configure(state="normal" if self.current_env == "TEST" else "disabled")
+            self._set_button_enabled(self.btn_send_external, self.current_env == "TEST", "send_external")
         for btn in getattr(self, "settings_buttons", []):
-            btn.configure(state="normal")
+            self._set_button_enabled(btn, True, "settings")
 
         if self.timer_after_id:
             self.after_cancel(self.timer_after_id)
@@ -3555,21 +3641,17 @@ class MeSAPrototypeApp(ctk.CTk):
         # GUIボタンの復帰
         self.btn_start_record.configure(state="normal")
         self._update_record_button_state()
-        self.btn_stop_record.configure(
-            state="disabled",
-            text_color=ui_theme.TEXT_DISABLED,
-            border_color=ui_theme.BORDER_MUTED,
-        )
+        self._set_button_enabled(self.btn_stop_record, False, "stop_record")
         for btn in getattr(self, "settings_buttons", []):
-            btn.configure(state="normal")
+            self._set_button_enabled(btn, True, "settings")
         if hasattr(self, "btn_delete_selected"):
-            self.btn_delete_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_delete_selected, True, "delete_selected")
         if hasattr(self, "btn_test_send_keep"):
-            self.btn_test_send_keep.configure(state="normal" if self.current_env == "TEST" else "disabled")
+            self._set_button_enabled(self.btn_test_send_keep, self.current_env == "TEST", "test_send_keep")
         if hasattr(self, "btn_send_external"):
-            self.btn_send_external.configure(state="normal" if self.current_env == "TEST" else "disabled")
-        self.btn_play_selected.configure(state="normal")
-        self.btn_send_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_send_external, self.current_env == "TEST", "send_external")
+        self._set_button_enabled(self.btn_play_selected, True, "play_selected")
+        self._set_button_enabled(self.btn_send_selected, True, "send_selected")
 
         # 録音一覧の即時更新（保存されたファイルを表示）
         if result and result.get("filename"):
@@ -3848,19 +3930,17 @@ class MeSAPrototypeApp(ctk.CTk):
                 self.playback_offset_seconds = offset_sec
                 self.is_playing = True
 
-                self.btn_play_selected.configure(state="disabled")
-                self.btn_stop_playback.configure(
-                    state="normal", text_color=ui_theme.TEXT_PRIMARY, border_color=ui_theme.BORDER_SLATE
-                )
+                self._set_button_enabled(self.btn_play_selected, False, "play_selected")
+                self._set_button_enabled(self.btn_stop_playback, True, "stop_playback")
                 if hasattr(self, "btn_delete_selected"):
-                    self.btn_delete_selected.configure(state="disabled")
+                    self._set_button_enabled(self.btn_delete_selected, False, "delete_selected")
                 if hasattr(self, "btn_send_selected"):
-                    self.btn_send_selected.configure(state="disabled")
+                    self._set_button_enabled(self.btn_send_selected, False, "send_selected")
                 if hasattr(self, "btn_test_send_keep"):
-                    self.btn_test_send_keep.configure(state="disabled")
+                    self._set_button_enabled(self.btn_test_send_keep, False, "test_send_keep")
                 if hasattr(self, "btn_send_external"):
-                    self.btn_send_external.configure(state="disabled")
-                self.btn_start_record.configure(state="disabled")
+                    self._set_button_enabled(self.btn_send_external, False, "send_external")
+                ui_theme.apply_button_state(self.btn_start_record, False)
                 self.set_status(f"▶ 再生中: {fname} (スピーカー出力)", level="normal")
 
                 self._schedule_playback_poll()
@@ -3904,20 +3984,16 @@ class MeSAPrototypeApp(ctk.CTk):
         else:
             self.set_status("再生を停止しました", level="normal")
 
-        self.btn_play_selected.configure(state="normal")
-        self.btn_stop_playback.configure(
-            state="disabled",
-            text_color=ui_theme.TEXT_DISABLED,
-            border_color=ui_theme.BORDER_MUTED,
-        )
+        self._set_button_enabled(self.btn_play_selected, True, "play_selected")
+        self._set_button_enabled(self.btn_stop_playback, False, "stop_playback")
         if hasattr(self, "btn_delete_selected"):
-            self.btn_delete_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_delete_selected, True, "delete_selected")
         if hasattr(self, "btn_send_selected"):
-            self.btn_send_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_send_selected, True, "send_selected")
         if hasattr(self, "btn_test_send_keep"):
-            self.btn_test_send_keep.configure(state="normal" if self.current_env == "TEST" else "disabled")
+            self._set_button_enabled(self.btn_test_send_keep, self.current_env == "TEST", "test_send_keep")
         if hasattr(self, "btn_send_external"):
-            self.btn_send_external.configure(state="normal" if self.current_env == "TEST" else "disabled")
+            self._set_button_enabled(self.btn_send_external, self.current_env == "TEST", "send_external")
         self.btn_start_record.configure(state="normal")
         self._update_record_button_state()
 
@@ -4011,46 +4087,43 @@ class MeSAPrototypeApp(ctk.CTk):
         if sending:
             self.btn_send_selected.grid_remove()
             self.btn_cancel_send.grid(row=4, column=0, sticky="ew", padx=0, pady=3)
-            self.btn_cancel_send.configure(state="normal", text="⏹️ 送信を中止する")
-            self.btn_test_send_keep.configure(state="disabled")
-            self.btn_send_external.configure(state="disabled")
-            self.btn_start_record.configure(state="disabled")
-            self.btn_play_selected.configure(state="disabled")
-            self.btn_delete_selected.configure(state="disabled")
+            self._set_button_enabled(self.btn_cancel_send, True, "cancel_send", text="⏹️ 送信を中止する")
+            self._set_button_enabled(self.btn_test_send_keep, False, "test_send_keep")
+            self._set_button_enabled(self.btn_send_external, False, "send_external")
+            ui_theme.apply_button_state(self.btn_start_record, False)
+            self._set_button_enabled(self.btn_play_selected, False, "play_selected")
+            self._set_button_enabled(self.btn_delete_selected, False, "delete_selected")
             if hasattr(self, "seek_slider"):
                 self.seek_slider.configure(state="disabled")
-            self.btn_copy.configure(state="disabled")
+            self._set_button_enabled(self.btn_copy, False, "copy")
             for btn in getattr(self, "settings_buttons", []):
-                btn.configure(state="disabled")
+                self._set_button_enabled(btn, False, "settings")
             if hasattr(self, "btn_open_minigui"):
-                self.btn_open_minigui.configure(state="disabled")
+                self._set_button_enabled(self.btn_open_minigui, False, "open_minigui")
         else:
             self.btn_cancel_send.grid_remove()
             self.btn_send_selected.grid(row=4, column=0, sticky="ew", padx=0, pady=3)
-            self.btn_send_selected.configure(state="normal")
-            if self.current_env == "TEST":
-                self.btn_test_send_keep.configure(state="normal")
-                self.btn_send_external.configure(state="normal")
-            else:
-                self.btn_test_send_keep.configure(state="disabled")
-                self.btn_send_external.configure(state="disabled")
+            self._set_button_enabled(self.btn_send_selected, True, "send_selected")
+            is_test_env = self.current_env == "TEST"
+            self._set_button_enabled(self.btn_test_send_keep, is_test_env, "test_send_keep")
+            self._set_button_enabled(self.btn_send_external, is_test_env, "send_external")
             self.btn_start_record.configure(state="normal")
             self._update_record_button_state()
-            self.btn_play_selected.configure(state="normal")
-            self.btn_delete_selected.configure(state="normal")
+            self._set_button_enabled(self.btn_play_selected, True, "play_selected")
+            self._set_button_enabled(self.btn_delete_selected, True, "delete_selected")
             if hasattr(self, "seek_slider"):
                 self.seek_slider.configure(state="normal")
-            self.btn_copy.configure(state="normal")
+            self._set_button_enabled(self.btn_copy, True, "copy")
             for btn in getattr(self, "settings_buttons", []):
-                btn.configure(state="normal")
+                self._set_button_enabled(btn, True, "settings")
             if hasattr(self, "btn_open_minigui"):
-                self.btn_open_minigui.configure(state="normal")
+                self._set_button_enabled(self.btn_open_minigui, True, "open_minigui")
 
     def _on_cancel_send_clicked(self):
         """送信中止ボタン押下"""
         self.is_cancelling = True
         self.logger.info("ユーザーにより送信が中止されました")
-        self.btn_cancel_send.configure(state="disabled", text="中止待機中...")
+        self._set_button_enabled(self.btn_cancel_send, False, "cancel_send", text="中止待機中...")
         self.set_status("送信中止要求を発行しました（Worker 終了を待機中）", level="warning")
 
     def _check_unsaved_soap_before_send(self) -> bool:
@@ -4481,7 +4554,8 @@ class MeSAPrototypeApp(ctk.CTk):
             and not getattr(self, "_suppress_auto_theme_refresh", False)
         ):
             try:
-                self._refresh_theme_widgets()
+                if self.winfo_exists():
+                    self._refresh_theme_widgets()
             except Exception:
                 pass
 
@@ -5963,7 +6037,10 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
             try:
                 if self.winfo_exists() and hasattr(self, "btn_copy") and self.btn_copy.winfo_exists():
-                    self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color=ui_theme.BTN_SUCCESS_BG)
+                    if getattr(self, "is_sending", False):
+                        self.btn_copy.configure(text="📋 クリップボードへコピー")
+                    else:
+                        self.btn_copy.configure(text="📋 クリップボードへコピー", fg_color=ui_theme.BTN_SUCCESS_BG)
             except Exception:
                 pass
 

@@ -452,6 +452,17 @@ class MiniGuiWindow(ctk.CTkToplevel):
         )
         self._btn_restore.grid(row=0, column=6, padx=(2, 8), pady=8)
 
+    def _set_appearance_mode(self, mode_string: str) -> None:
+        """Follow OS / app appearance changes even when used standalone."""
+        super()._set_appearance_mode(mode_string)
+        if getattr(self, "_closed", True):
+            return
+        try:
+            if self.winfo_exists():
+                self.refresh_theme()
+        except Exception:
+            pass
+
     def refresh_theme(self) -> None:
         """Re-apply theme-resolved colors (for live Light/Dark/System switching)."""
         self._apply_state_to_widgets()
@@ -509,44 +520,26 @@ class MiniGuiWindow(ctk.CTkToplevel):
             self._volume_bar.set(clamped)
 
         if self._btn_start is not None:
-            if self._is_recording or not self._can_start:
-                self._btn_start.configure(
-                    state="disabled",
-                    fg_color=ui_theme.BG_TRACK_MUTED,
-                    hover_color=ui_theme.BG_TRACK_MUTED,
-                    text_color=ui_theme.TEXT_DISABLED,
-                    border_color=ui_theme.BORDER_MUTED,
-                    border_width=1,
-                )
-            else:
-                self._btn_start.configure(
-                    state="normal",
-                    fg_color=ui_theme.REC_BTN_READY_BG,
-                    hover_color=ui_theme.REC_BTN_READY_HOVER,
-                    text_color=ui_theme.REC_BTN_READY_TEXT,
-                    border_color=ui_theme.REC_BTN_READY_BORDER,
-                    border_width=2,
-                )
+            ui_theme.apply_button_state(
+                self._btn_start,
+                not (self._is_recording or not self._can_start),
+                fg_color=ui_theme.REC_BTN_READY_BG,
+                hover_color=ui_theme.REC_BTN_READY_HOVER,
+                text_color=ui_theme.REC_BTN_READY_TEXT,
+                border_color=ui_theme.REC_BTN_READY_BORDER,
+                border_width=2,
+            )
 
         if self._btn_stop is not None:
-            if self._is_recording:
-                self._btn_stop.configure(
-                    state="normal",
-                    fg_color=ui_theme.REC_BTN_READY_BG,
-                    hover_color=ui_theme.REC_BTN_READY_HOVER,
-                    text_color=ui_theme.REC_BTN_READY_TEXT,
-                    border_color=ui_theme.REC_BTN_READY_BORDER,
-                    border_width=2,
-                )
-            else:
-                self._btn_stop.configure(
-                    state="disabled",
-                    fg_color=ui_theme.BG_TRACK_MUTED,
-                    hover_color=ui_theme.BG_TRACK_MUTED,
-                    text_color=ui_theme.TEXT_DISABLED,
-                    border_color=ui_theme.BORDER_MUTED,
-                    border_width=1,
-                )
+            ui_theme.apply_button_state(
+                self._btn_stop,
+                self._is_recording,
+                fg_color=ui_theme.REC_BTN_READY_BG,
+                hover_color=ui_theme.REC_BTN_READY_HOVER,
+                text_color=ui_theme.REC_BTN_READY_TEXT,
+                border_color=ui_theme.REC_BTN_READY_BORDER,
+                border_width=2,
+            )
 
     def update_state(
         self,

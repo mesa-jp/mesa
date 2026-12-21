@@ -170,6 +170,16 @@ REC_BTN_READY_HOVER: Tuple[str, str] = ("#ffcdd2", "#5c1b23")
 REC_BTN_READY_TEXT: Tuple[str, str] = ("#b71c1c", "#fecaca")
 REC_BTN_READY_BORDER: Tuple[str, str] = ("#c62828", "#f87171")
 
+# Delete button text (light preserved, dark matched with record button #fecaca)
+BTN_DELETE_TEXT: Tuple[str, str] = ("#c62828", "#fecaca")
+
+# Unified disabled button style (neutral muted gray, thin border)
+BTN_DISABLED_BG: Tuple[str, str] = BG_TRACK_MUTED
+BTN_DISABLED_HOVER: Tuple[str, str] = BG_TRACK_MUTED
+BTN_DISABLED_BORDER: Tuple[str, str] = BORDER_MUTED
+BTN_DISABLED_TEXT: Tuple[str, str] = TEXT_DISABLED
+BTN_DISABLED_BORDER_WIDTH: int = 1
+
 # Main record button unavailable / check-needed warning (exact light colors preserved)
 REC_BTN_UNAVAILABLE_BG: Tuple[str, str] = ("#fff3e0", "#42250a")
 REC_BTN_UNAVAILABLE_HOVER: Tuple[str, str] = ("#ffe0b2", "#5a3210")
@@ -435,6 +445,48 @@ def apply_ttk_theme(mode: Optional[str] = None) -> None:
         )
     except Exception:
         pass
+
+
+def apply_button_state(
+    button,
+    enabled: bool,
+    *,
+    fg_color: Optional[ColorToken] = None,
+    hover_color: Optional[ColorToken] = None,
+    text_color: Optional[ColorToken] = None,
+    border_color: Optional[ColorToken] = None,
+    border_width: Optional[int] = None,
+    resolve: bool = False,
+    mode: Optional[str] = None,
+    text: Optional[str] = None,
+) -> None:
+    """Switch a CTkButton between its enabled palette and the unified muted disabled style."""
+    if button is None:
+        return
+    if enabled:
+        kwargs = {"state": "normal"}
+        if fg_color is not None:
+            kwargs["fg_color"] = resolve_color(fg_color, mode) if resolve else fg_color
+        if hover_color is not None:
+            kwargs["hover_color"] = resolve_color(hover_color, mode) if resolve else hover_color
+        if text_color is not None:
+            kwargs["text_color"] = resolve_color(text_color, mode) if resolve else text_color
+        if border_color is not None:
+            kwargs["border_color"] = resolve_color(border_color, mode) if resolve else border_color
+        if border_width is not None:
+            kwargs["border_width"] = border_width
+    else:
+        kwargs = {
+            "state": "disabled",
+            "fg_color": resolve_color(BTN_DISABLED_BG, mode) if resolve else BTN_DISABLED_BG,
+            "hover_color": resolve_color(BTN_DISABLED_HOVER, mode) if resolve else BTN_DISABLED_HOVER,
+            "text_color": resolve_color(BTN_DISABLED_TEXT, mode) if resolve else BTN_DISABLED_TEXT,
+            "border_color": resolve_color(BTN_DISABLED_BORDER, mode) if resolve else BTN_DISABLED_BORDER,
+            "border_width": BTN_DISABLED_BORDER_WIDTH,
+        }
+    if text is not None:
+        kwargs["text"] = text
+    button.configure(**kwargs)
 
 
 def apply_tk_listbox_theme(listbox, mode: Optional[str] = None) -> None:

@@ -98,7 +98,14 @@ class TestUiThemeCore(unittest.TestCase):
             ("Plan B danger btn dark", ui_theme.BTN_DANGER_TEXT, ui_theme.BTN_DANGER_BG),
             ("Plan B warning btn dark", ui_theme.BTN_WARNING_TEXT, ui_theme.BTN_WARNING_BG),
             ("Plan B orange btn dark", ui_theme.BTN_ORANGE_TEXT, ui_theme.BTN_ORANGE_BG),
+            ("Delete btn dark text on bg", ui_theme.BTN_DELETE_TEXT, ui_theme.REC_BTN_READY_BG),
         ]
+        # Delete button dark text matches record button brightness (#fecaca)
+        self.assertEqual(
+            ui_theme.resolve_color(ui_theme.BTN_DELETE_TEXT, "dark"),
+            ui_theme.resolve_color(ui_theme.REC_BTN_READY_TEXT, "dark"),
+        )
+        self.assertEqual(ui_theme.resolve_color(ui_theme.BTN_DELETE_TEXT, "light"), "#c62828")
         for label, fg_tok, bg_tok in dark_pairs:
             ratio = _contrast_ratio(
                 ui_theme.resolve_color(fg_tok, "dark"),
@@ -429,6 +436,89 @@ class TestMainWindowLiveThemeSwitch(unittest.TestCase):
                 app._set_appearance_mode("Dark")
             self.assertEqual(app.listbox.cget("bg"), ui_theme.resolve_color(ui_theme.BG_INPUT, "dark"))
             self.assertEqual(app.main_mic_canvas.cget("bg"), ui_theme.resolve_color(ui_theme.BG_WINDOW, "dark"))
+        finally:
+            try:
+                app.destroy()
+            except Exception:
+                pass
+
+    def test_sending_ui_state_grayout_and_restore_and_appearance_guards(self):
+        app = MeSAPrototypeApp(records_dir=self.records_dir, require_terms_consent=False)
+        app.withdraw()
+        try:
+            app.apply_ui_appearance_mode("dark")
+            app.current_env = "TEST"
+
+            # Enter sending state: all locked buttons must use unified muted disabled style
+            app._set_sending_ui_state(True)
+            locked_buttons = [
+                app.btn_start_record,
+                app.btn_play_selected,
+                app.btn_delete_selected,
+                app.btn_test_send_keep,
+                app.btn_send_external,
+                app.btn_copy,
+                app.btn_open_minigui,
+                *app.settings_buttons,
+            ]
+            for btn in locked_buttons:
+                self.assertEqual(btn.cget("state"), "disabled")
+                self.assertEqual(btn.cget("fg_color"), ui_theme.BTN_DISABLED_BG)
+                self.assertEqual(btn.cget("border_color"), ui_theme.BTN_DISABLED_BORDER)
+                self.assertEqual(btn.cget("text_color"), ui_theme.BTN_DISABLED_TEXT)
+                self.assertEqual(btn.cget("border_width"), ui_theme.BTN_DISABLED_BORDER_WIDTH)
+
+            # Cancel button remains the only active accented button
+            self.assertEqual(app.btn_cancel_send.cget("state"), "normal")
+            self.assertEqual(app.btn_cancel_send.cget("fg_color"), ui_theme.BTN_DANGER_BG)
+            self.assertEqual(app.btn_cancel_send.cget("border_color"), ui_theme.BTN_DANGER_BORDER)
+
+            # Cancel clicked -> also grays out cleanly
+            app._on_cancel_send_clicked()
+            self.assertEqual(app.btn_cancel_send.cget("state"), "disabled")
+            self.assertEqual(app.btn_cancel_send.cget("fg_color"), ui_theme.BTN_DISABLED_BG)
+            self.assertEqual(app.btn_cancel_send.cget("border_width"), 1)
+
+            # Exit sending state: colors and border widths are restored
+            app._set_sending_ui_state(False)
+            self.assertEqual(app.btn_send_selected.cget("state"), "normal")
+            self.assertEqual(app.btn_send_selected.cget("fg_color"), ui_theme.BTN_PRIMARY_BG)
+            self.assertEqual(app.btn_send_selected.cget("border_width"), 2)
+            self.assertEqual(app.btn_copy.cget("state"), "normal")
+            self.assertEqual(app.btn_copy.cget("fg_color"), ui_theme.BTN_SUCCESS_BG)
+            self.assertEqual(app.btn_copy.cget("border_width"), 2)
+            self.assertEqual(app.btn_delete_selected.cget("state"), "normal")
+            self.assertEqual(app.btn_delete_selected.cget("text_color"), ui_theme.BTN_DELETE_TEXT)
+            self.assertEqual(app.btn_start_record.cget("state"), "normal")
+            self.assertIsInstance(app.btn_start_record.cget("fg_color"), str)
+            self.assertEqual(app.btn_start_record.cget("border_width"), 2)
+            self.assertEqual(app.btn_test_send_keep.cget("fg_color"), ui_theme.TINT_ORANGE_BG)
+            self.assertEqual(app.btn_send_external.cget("fg_color"), ui_theme.TINT_TEAL_BG)
+            self.assertEqual(app.btn_open_minigui.cget("fg_color"), ui_theme.BG_SURFACE_SUBTLE)
+            for btn in app.settings_buttons:
+                self.assertEqual(btn.cget("state"), "normal")
+                self.assertEqual(btn.cget("border_width"), 2)
+
+            # Guard: _set_appearance_mode skips refresh when winfo_exists() returns False
+            with patch.object(app, "winfo_exists", return_value=False), \
+                 patch.object(app, "_refresh_theme_widgets") as mock_refresh:
+                app._set_appearance_mode("Light")
+                mock_refresh.assert_not_called()
+
+            # Standalone MiniGuiWindow._set_appearance_mode self-refreshes when open and skips when closed
+            mg = mini_gui_window_ctk.MiniGuiWindow.__new__(mini_gui_window_ctk.MiniGuiWindow)
+            mg._closed = False
+            mg.winfo_exists = MagicMock(return_value=True)
+            mg.refresh_theme = MagicMock()
+            with patch.object(ctk.CTkToplevel, "_set_appearance_mode"):
+                mg._set_appearance_mode("Dark")
+            mg.refresh_theme.assert_called_once()
+
+            mg._closed = True
+            mg.refresh_theme.reset_mock()
+            with patch.object(ctk.CTkToplevel, "_set_appearance_mode"):
+                mg._set_appearance_mode("Light")
+            mg.refresh_theme.assert_not_called()
         finally:
             try:
                 app.destroy()

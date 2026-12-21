@@ -265,14 +265,18 @@ class TestMainHardening(unittest.TestCase):
         app._update_record_button_state = MagicMock()
 
         app._set_sending_ui_state(True)
-        btn_s1.configure.assert_called_with(state="disabled")
-        btn_s2.configure.assert_called_with(state="disabled")
-        app.btn_open_minigui.configure.assert_called_with(state="disabled")
+        self.assertEqual(btn_s1.configure.call_args.kwargs.get("state"), "disabled")
+        self.assertEqual(btn_s2.configure.call_args.kwargs.get("state"), "disabled")
+        self.assertEqual(app.btn_open_minigui.configure.call_args.kwargs.get("state"), "disabled")
+        self.assertEqual(btn_s1.configure.call_args.kwargs.get("border_width"), 1)
+        self.assertEqual(app.btn_open_minigui.configure.call_args.kwargs.get("border_width"), 1)
 
         app._set_sending_ui_state(False)
-        btn_s1.configure.assert_called_with(state="normal")
-        btn_s2.configure.assert_called_with(state="normal")
-        app.btn_open_minigui.configure.assert_called_with(state="normal")
+        self.assertEqual(btn_s1.configure.call_args.kwargs.get("state"), "normal")
+        self.assertEqual(btn_s2.configure.call_args.kwargs.get("state"), "normal")
+        self.assertEqual(app.btn_open_minigui.configure.call_args.kwargs.get("state"), "normal")
+        self.assertEqual(btn_s1.configure.call_args.kwargs.get("border_width"), 2)
+        self.assertEqual(app.btn_open_minigui.configure.call_args.kwargs.get("border_width"), 1)
 
     def test_on_transmission_finished_accepts_enum_stop_and_errors_on_empty_text(self):
         app = main.MeSAPrototypeApp.__new__(main.MeSAPrototypeApp)
