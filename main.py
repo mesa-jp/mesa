@@ -4381,10 +4381,15 @@ class MeSAPrototypeApp(ctk.CTk):
         if cm is None:
             return default_mode
         try:
-            if is_test and hasattr(cm, "load_app_settings_with_status"):
-                raw_settings, _st, _det = cm.load_app_settings_with_status()
-                if isinstance(raw_settings, dict) and "appearance_mode" in raw_settings:
-                    return ui_theme.normalize_appearance_mode(raw_settings.get("appearance_mode"), default="light")
+            if is_test:
+                settings_path = getattr(cm, "app_settings_path", None)
+                if settings_path and os.path.isfile(settings_path):
+                    with open(settings_path, "r", encoding="utf-8") as f:
+                        raw_disk = json.load(f)
+                    if isinstance(raw_disk, dict) and "appearance_mode" in raw_disk:
+                        return ui_theme.normalize_appearance_mode(
+                            raw_disk.get("appearance_mode"), default="light"
+                        )
                 return "light"
             if hasattr(cm, "get_ui_preferences"):
                 prefs = cm.get_ui_preferences()
