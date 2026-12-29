@@ -1689,7 +1689,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.status_label = ctk.CTkLabel(
             self.footer_frame,
-            text="準備完了 | プロファイル: TEST - AI Studio | エンコーダ: libopusenc (16kHz / 24kbps)",
+            text="準備完了 | プロファイル: TEST - AI Studio | エンコーダ: libopusenc (16kHz / 32kbps)",
             font=app_font(size=11),
             text_color=ui_theme.resolve_color(ui_theme.TEXT_STATUS_NORMAL),
             anchor="w",

@@ -160,25 +160,30 @@ class TestAudioProcessorHardeningRound3(unittest.TestCase):
         self.assertTrue(res["source_retained"])
 
     def test_ffmpeg_uses_nostdin_devnull_abspath_and_sanitizes_stderr(self):
+        import io
         ext_path = os.path.join(self.temp_dir, "sample.m4a")
         with open(ext_path, "wb") as f:
             f.write(b"fake-m4a")
 
-        fake_res = subprocess.CompletedProcess(
-            args=["ffmpeg"],
-            returncode=1,
-            stdout="",
-            stderr=r"Error opening C:\Users\AliceSmith\Desktop\sample.m4a: invalid data",
+        fake_proc = MagicMock()
+        fake_proc.stdout = io.BytesIO(b"")
+        fake_proc.stderr = io.BytesIO(
+            rb"Error opening C:\Users\AliceSmith\Desktop\sample.m4a: invalid data"
         )
-        with patch("audio_processor.shutil.which", return_value="ffmpeg"), patch(
-            "audio_processor.subprocess.run", return_value=fake_res
-        ) as mock_run:
-            with self.assertRaises(AudioConversionError) as ctx:
-                self.processor._convert_to_pcm_wav_if_needed(ext_path, is_external=True)
+        fake_proc.returncode = 1
+        fake_proc.poll.return_value = 1
+        fake_proc.wait.return_value = 1
 
-        called_cmd = mock_run.call_args[0][0]
-        called_kwargs = mock_run.call_args[1]
+        with patch("audio_processor.shutil.which", return_value="ffmpeg"), patch(
+            "audio_processor.subprocess.Popen", return_value=fake_proc
+        ) as mock_popen:
+            with self.assertRaises(AudioConversionError) as ctx:
+                self.processor._decode_external_to_pcm_in_memory(ext_path, is_external=True)
+
+        called_cmd = mock_popen.call_args[0][0]
+        called_kwargs = mock_popen.call_args[1]
         self.assertIn("-nostdin", called_cmd)
+        self.assertIn("pipe:1", called_cmd)
         self.assertEqual(called_cmd[called_cmd.index("-i") + 1], os.path.abspath(ext_path))
         self.assertIs(called_kwargs.get("stdin"), subprocess.DEVNULL)
         self.assertNotIn("AliceSmith", str(ctx.exception))

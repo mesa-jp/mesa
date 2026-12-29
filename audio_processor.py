@@ -1,22 +1,24 @@
 """
 MeSA AudioProcessor モジュール (完全寛容型ライセンス版 / Python 3.14)
-LGPL を完全排除し、libopusenc (BSD-3-Clause) + 標準ライブラリ (wave) による安全な音声処理モジュール
+LGPL を完全排除し、libopusenc (BSD-3-Clause) + 標準ライブラリ (wave) による完全オンメモリ音声処理モジュール
 
 【特徴】
 1. LGPL 排除：soundfile / libsndfile を完全排除。Opus 変換は opus_encoder (libopusenc) を使用。
-2. 全音声の Ogg Opus 統一送信：WAV 直接送信のフォールバックは行わず、必ず Ogg Opus (audio/ogg) に変換。
+2. ディスク一時ファイルゼロ（完全オンメモリ化）：
+   - Ogg Opus 圧縮は `encode_pcm_to_opus_bytes()`（32 kbps / VOIP）で完全オンメモリ実行し、`Temp/` へ `.ogg` を書かない。
+   - テスト環境の非 PCM 外部音声（MP3/M4A 等）の FFmpeg 変換も `pipe:1` 標準出力経由の完全オンメモリ読込とし、
+     サイズ上限（128 MiB PCM）・タイムアウト・異常時の確実なプロセス強制終了を行う。
 3. 送信前サイズ検証：size_validator により 20MB 上限 (Base64 + プロンプト + JSON オーバーヘッド) を事前検証。
-4. 入力 WAV 厳格保全：エラー、タイムアウト、429、キャンセル時において入力 WAV を絶対に削除・変更しない。
-5. 一時ファイルの安全破棄：変換一時ファイルは Worker 終了時または処理完了後に確実に削除。
+4. 入力音声厳格保全：エラー、タイムアウト、429、キャンセル時において元音声を絶対に削除・変更しない。
+5. メモリ衛生：処理完了・エラー終了時の `finally` で平文 PCM バッファ (`bytearray`) をベストエフォートでゼロ埋め解放する。
 """
 
 import logging
 import os
 import shutil
 import subprocess
-import tempfile
+import threading
 import time
-import uuid
 import wave
 import truststore
 
@@ -33,13 +35,19 @@ from ai_client import (
     is_adc_auth_exception,
 )
 from app_logger import PrivacySanitizingFilter
-from app_paths import get_app_temp_dir, get_keyring_service_name
+from app_paths import get_app_temp_dir, get_keyring_service_name  # get_app_temp_dir は既存テスト互換 re-export
+from encrypted_audio_container import MAX_DECRYPTED_PCM_BYTES, secure_zero_bytearray
 from model_catalog import (
     compare_configured_and_actual_model,
     extract_model_version,
     resolve_temperature_for_model,
 )
-from opus_encoder import encode_wav_to_opus_safe
+from opus_encoder import (
+    DEFAULT_MAX_OPUS_OUTPUT_BYTES,
+    OpusOutputSizeExceededError,
+    encode_pcm_to_opus_bytes,
+    encode_wav_to_opus_safe,  # 後方互換 re-export（AudioProcessor 本体からは未使用）
+)
 from providers.base import ProviderApiError, SoapGenerationRequest
 from providers.gemini_provider import run_gemini_audio_inference
 from size_validator import (
@@ -51,6 +59,12 @@ from size_validator import (
 
 # 入力音声ファイルの安全上限（メモリ保護用・通常録音や検証用音声に十分余裕のある上限）
 MAX_INPUT_AUDIO_FILE_BYTES = 512 * 1024 * 1024
+
+# 外部音声 FFmpeg パイプデコードの安全上限（128 MiB PCM ≒ 16kHz 16-bit モノラル約 68 分）
+MAX_FFMPEG_PCM_BYTES = MAX_DECRYPTED_PCM_BYTES
+FFMPEG_CONVERSION_TIMEOUT_SEC = 120.0
+_FFMPEG_STDOUT_CHUNK_BYTES = 65536
+_FFMPEG_STDERR_CAPTURE_MAX_BYTES = 8192
 
 # 医師法・個人情報保護・事実忠実性に準拠した固定システムプロンプト（Candidate_06 Open Beta採用版）
 DEFAULT_SYSTEM_INSTRUCTION = (
@@ -104,7 +118,7 @@ def _remove_temp_file_safe(filepath: str | None, max_attempts: int = 5) -> bool:
 
 
 class AudioSizeExceededError(ValueError):
-    """圧縮後 Opus ファイルまたはリクエスト全体がペイロード制限を超過した場合に発生"""
+    """圧縮後 Opus データまたはリクエスト全体・デコード済み PCM が安全上限を超過した場合に発生"""
     pass
 
 
@@ -140,16 +154,30 @@ class AudioProcessor:
         except Exception:
             pass
         fname = os.path.basename(input_filepath)
-        if fname.endswith(".wav") and ("_PROD_" in fname or "_TEST_" in fname or fname.startswith("temp_recording_")):
+        lower_name = fname.lower()
+        if (lower_name.endswith(".wav") or lower_name.endswith(".mesaenc")) and (
+            "_PROD_" in fname or "_TEST_" in fname or fname.startswith("temp_recording_")
+        ):
             return True
         return not is_external
 
-    def _convert_to_pcm_wav_if_needed(self, input_filepath: str, is_external: bool = False) -> tuple[str, bool]:
-        """
-        内部録音WAV (PROD/TEST) または外部音声の読み込み・標準PCM WAV判定を行う。
-        内部録音に対する FFmpeg フォールバックは厳格に禁止する。
-        外部音声（非標準形式）かつアクセス可能な場合のみ、任意の外部ツール FFmpeg による変換を試みる。
-        戻り値: (利用するWAVパス, 一時ファイルフラグ)
+    def _decode_external_to_pcm_in_memory(
+        self,
+        input_filepath: str,
+        is_external: bool = False,
+        *,
+        max_pcm_bytes: int = MAX_FFMPEG_PCM_BYTES,
+        timeout_sec: float = FFMPEG_CONVERSION_TIMEOUT_SEC,
+    ) -> tuple[bytearray, int, int]:
+        """外部音声（または標準 WAV）を一時ファイル一切なしでオンメモリ 16-bit PCM (`bytearray`) へ展開する。
+
+        - 内部録音に対する FFmpeg フォールバックは厳格に禁止する。
+        - 非 PCM 外部音声（MP3/M4A/AAC 等）は FFmpeg の `pipe:1` (`-f s16le -ar 16000 -ac 1`) で
+          メモリへストリーミング読込し、サイズ上限 (`max_pcm_bytes`)・タイムアウト (`timeout_sec`)・
+          異常時の確実なプロセス強制終了 (`kill` + `wait`) を保証する。
+
+        Returns:
+            (pcm_bytearray, samplerate, channels)
         """
         # 1. ファイル存在検証
         if not os.path.exists(input_filepath):
@@ -158,18 +186,30 @@ class AudioProcessor:
         # 2. 内部録音か外部音声かの厳格判定
         is_internal = self._is_internal_record(input_filepath, is_external=is_external)
 
-        # 3. wave モジュールによる直接読み取り検証
+        # 3. wave モジュールによる標準 16-bit PCM WAV の直接オンメモリ読み取り
         try:
             with wave.open(input_filepath, "rb") as wf:
                 channels = wf.getnchannels()
                 sampwidth = wf.getsampwidth()
                 framerate = wf.getframerate()
+                nframes = wf.getnframes()
                 if (
                     sampwidth == 2
                     and channels in (1, 2)
                     and framerate in (8000, 12000, 16000, 24000, 48000)
                 ):
-                    return input_filepath, False
+                    expected_bytes = nframes * channels * sampwidth
+                    if expected_bytes > max_pcm_bytes:
+                        raise AudioSizeExceededError(
+                            f"音声 PCM サイズ ({expected_bytes}B) が安全上限 ({max_pcm_bytes}B) を超過しています。"
+                        )
+                    pcm_buf = bytearray(wf.readframes(nframes))
+                    if len(pcm_buf) > max_pcm_bytes:
+                        secure_zero_bytearray(pcm_buf)
+                        raise AudioSizeExceededError(
+                            f"音声 PCM サイズが安全上限 ({max_pcm_bytes}B) を超過しています。"
+                        )
+                    return pcm_buf, framerate, channels
                 else:
                     if is_internal:
                         raise AudioCorruptionError(
@@ -177,14 +217,10 @@ class AudioProcessor:
                             "内部録音のFFmpegフォールバックは禁止されています。"
                         )
         except PermissionError as pe:
-            # 他プロセスによる排他ロック・アクセス権限拒否
-            # 内部・外部を問わず、FFmpegに渡してはならず即座にエラーとして報告
             raise AudioFileLockError(
                 f"音声ファイルが他のアプリケーションで使用中、またはアクセス権限がないため開けません: {pe}"
             ) from pe
-        except FileNotFoundError as fe:
-            raise fe
-        except AudioCorruptionError:
+        except (FileNotFoundError, AudioCorruptionError, AudioSizeExceededError):
             raise
         except (wave.Error, EOFError, ValueError) as we:
             if is_internal:
@@ -192,7 +228,7 @@ class AudioProcessor:
                     f"内部録音WAVファイルが破損しているか、不正な形式です: {we}。"
                     "内部録音のFFmpegフォールバックは禁止されています。"
                 ) from we
-            # 外部音声で wave で読めない場合（M4A, MP3, AAC等）のみ下流の FFmpeg 変換を試みる
+            # 外部音声で wave で読めない場合（M4A, MP3, AAC 等）のみ下流の FFmpeg パイプ変換を試みる
         except Exception as ex:
             if is_internal:
                 raise AudioCorruptionError(
@@ -200,7 +236,7 @@ class AudioProcessor:
                     "内部録音のFFmpegフォールバックは禁止されています。"
                 ) from ex
 
-        # 4. 外部音声形式の FFmpeg 変換 (オプショナル外部機能)
+        # 4. 外部音声形式の FFmpeg オンメモリパイプ変換 (pipe:1 / 一時ファイル完全ゼロ)
         ext = os.path.splitext(input_filepath)[1]
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
@@ -208,58 +244,171 @@ class AudioProcessor:
                 f"外部音声形式 ({ext}) の読み込みには FFmpeg が必要ですが、システムに見つかりません。"
             )
 
-        temp_wav = str(get_app_temp_dir() / f"conv_audio_{uuid.uuid4().hex[:8]}.wav")
         abs_input = os.path.abspath(input_filepath)
+        cmd = [
+            ffmpeg_bin,
+            "-nostdin",
+            "-i",
+            abs_input,
+            "-f",
+            "s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            "pipe:1",
+        ]
+        creationflags = 0x08000000 if os.name == "nt" else 0
+
+        pcm_buf = bytearray()
+        stderr_tail = bytearray()
+        timed_out = [False]
+        size_exceeded = [False]
+        proc = None
+        watchdog = None
+        stderr_thread = None
+
+        def _drain_stderr(stream) -> None:
+            if stream is None:
+                return
+            try:
+                while True:
+                    chunk = stream.read(4096)
+                    if not chunk:
+                        break
+                    stderr_tail.extend(chunk)
+                    if len(stderr_tail) > _FFMPEG_STDERR_CAPTURE_MAX_BYTES:
+                        del stderr_tail[:-_FFMPEG_STDERR_CAPTURE_MAX_BYTES]
+            except Exception:
+                pass
+
+        def _on_timeout() -> None:
+            timed_out[0] = True
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+        succeeded = False
         try:
-            cmd = [
-                ffmpeg_bin,
-                "-nostdin",
-                "-y",
-                "-i",
-                abs_input,
-                "-ar",
-                "16000",
-                "-ac",
-                "1",
-                "-c:a",
-                "pcm_s16le",
-                temp_wav,
-            ]
-            # コンソールウィンドウ非表示・標準入力遮断で実行
-            creationflags = 0x08000000 if os.name == "nt" else 0
-            res = subprocess.run(
+            proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                timeout=120,
                 creationflags=creationflags,
             )
-            if res.returncode != 0 or not os.path.exists(temp_wav):
-                raw_err = res.stderr[-500:] if res.stderr else "Unknown ffmpeg error"
+            watchdog = threading.Timer(timeout_sec, _on_timeout)
+            watchdog.daemon = True
+            watchdog.start()
+
+            stderr_thread = threading.Thread(target=_drain_stderr, args=(proc.stderr,), daemon=True)
+            stderr_thread.start()
+
+            if proc.stdout is not None:
+                while True:
+                    chunk = proc.stdout.read(_FFMPEG_STDOUT_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    if len(pcm_buf) + len(chunk) > max_pcm_bytes:
+                        size_exceeded[0] = True
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                        break
+                    pcm_buf.extend(chunk)
+
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5.0)
+                except Exception:
+                    pass
+
+            if stderr_thread is not None:
+                stderr_thread.join(timeout=2.0)
+
+            if size_exceeded[0]:
+                raise AudioSizeExceededError(
+                    f"外部音声の展開後 PCM サイズが安全上限 ({max_pcm_bytes // (1024 * 1024)} MB) を超過しました。"
+                )
+
+            if timed_out[0]:
+                raise AudioConversionError(
+                    f"外部音声の変換がタイムアウトしました ({int(timeout_sec)} 秒上限)。"
+                )
+
+            if proc.returncode != 0:
+                raw_err = stderr_tail.decode("utf-8", errors="replace")[-500:] if stderr_tail else "Unknown ffmpeg error"
                 err_msg = PrivacySanitizingFilter.sanitize_text(raw_err)
                 raise AudioConversionError(f"外部音声の変換に失敗しました: {err_msg}")
-            return temp_wav, True
-        except AudioConversionError:
-            _remove_temp_file_safe(temp_wav)
+
+            if len(pcm_buf) == 0:
+                raise AudioConversionError("外部音声の変換結果が空でした（音声トラックが含まれていない可能性があります）。")
+
+            if len(pcm_buf) % 2 != 0:
+                raise AudioConversionError("外部音声の変換結果 PCM が 16-bit サンプル境界に一致しません。")
+
+            succeeded = True
+            return pcm_buf, 16000, 1
+        except (AudioConversionError, AudioSizeExceededError):
             raise
         except Exception as e:
-            _remove_temp_file_safe(temp_wav)
             safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
-            raise AudioConversionError(f"外部音声変換中にエラーが発生しました: {safe_err}")
+            raise AudioConversionError(f"外部音声変換中にエラーが発生しました: {safe_err}") from e
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+            if proc is not None:
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        proc.wait(timeout=5.0)
+                    except Exception:
+                        pass
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
+            if stderr_thread is not None and stderr_thread.is_alive():
+                stderr_thread.join(timeout=1.0)
+            if not succeeded:
+                secure_zero_bytearray(pcm_buf)
 
-    def _compress_to_opus(self, wav_filepath: str) -> str:
-        """libopusenc を用いて 16-bit PCM WAV を Ogg Opus (.ogg) に圧縮"""
-        compressed_filepath = str(get_app_temp_dir() / f"temp_opus_{uuid.uuid4().hex[:8]}.ogg")
-
+    def _compress_pcm_to_opus_bytes(
+        self,
+        raw_pcm: bytes | bytearray | memoryview,
+        samplerate: int,
+        channels: int,
+    ) -> bytes:
+        """libopusenc (`ope_encoder_create_callbacks`) で 16-bit PCM を完全オンメモリ Ogg Opus へ圧縮する。"""
+        max_out = max(DEFAULT_MAX_OPUS_OUTPUT_BYTES, MAX_RAW_OPUS_FILE_BYTES + 1024 * 1024)
         try:
-            encode_wav_to_opus_safe(wav_filepath, compressed_filepath)
-            return compressed_filepath
+            return encode_pcm_to_opus_bytes(
+                raw_pcm,
+                samplerate,
+                channels,
+                max_output_bytes=max_out,
+            )
+        except OpusOutputSizeExceededError as size_err:
+            raise AudioSizeExceededError(str(size_err)) from size_err
         except Exception as e:
-            _remove_temp_file_safe(compressed_filepath)
             safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
-            raise AudioConversionError(f"Ogg Opus への圧縮に失敗しました: {safe_err}")
+            raise AudioConversionError(f"インメモリ PCM の Ogg Opus 圧縮に失敗しました: {safe_err}") from e
 
     def process_audio(
         self,
@@ -275,15 +424,15 @@ class AudioProcessor:
         dictionary_data: dict | None = None,
     ) -> dict:
         """
-        音声を Ogg Opus に変換し、サイズ検証の上で Google Gen AI SDK 経由で送信する。
+        音声を完全オンメモリで Ogg Opus に変換し、サイズ検証の上で各プロバイダー経由で送信する。
 
-        【安全規則 (C12 真正性検証フォールバック遮断)】
+        【安全規則 (C12 真正性検証フォールバック遮断 ＋ 完全オンメモリ化)】
         - validator は TEST / PRODUCTION ともに完全必須 (Fail-Closed)。
         - validator is None、型不正、検証例外、判定例外はすべて送信拒否。
-        - 内部録音は検証済みインメモリ verified_pcm からのみ直接圧縮 (TOCTOU完全防止)。
-        - 元の wav_filepath は読み取り専用。絶対に上書き・削除しない。
-        - 失敗時（検証拒否・アクセス拒否・サイズ超過・APIエラー・タイムアウト・空応答等）も元音声は安全に保持される。
-        - 一時 Opus ファイルは finally で確実に削除される。
+        - 内部録音は検証済みインメモリ verified_pcm からのみ直接オンメモリ圧縮 (TOCTOU 完全防止)。
+        - `Temp/` への一時 `.ogg` および一時変換 `.wav` の書き出しを一切行わない。
+        - 元の音声ファイルは読み取り専用。絶対に上書き・削除しない。
+        - 処理完了・エラー終了時の `finally` で平文 PCM バッファ (`bytearray`) をベストエフォートで 0 埋め解放する。
         - progress_callback を通じて処理フェーズ (validating / compressing / cloud_waiting / completed) を通知。
         """
         if not os.path.exists(wav_filepath):
@@ -339,10 +488,10 @@ class AudioProcessor:
                 "status": "INVALID_VALIDATOR",
             }
 
-        converted_wav = None
-        is_temp_wav = False
-        compressed_filepath = None
         temp_val = None
+        buffers_to_zero: list[bytearray] = []
+        details: dict | None = None
+        audio_bytes: bytes | None = None
 
         def _notify_progress(stage: str, msg: str):
             if progress_callback:
@@ -389,6 +538,8 @@ class AudioProcessor:
                     "source_retained": os.path.exists(wav_filepath),
                     "status": "VALIDATION_EXCEPTION",
                 }
+            finally:
+                raw_bytes = b""
 
             if not isinstance(val_res, tuple) or len(val_res) != 2:
                 return {
@@ -419,6 +570,7 @@ class AudioProcessor:
                 }
 
             if not isinstance(details, dict):
+                details = None
                 return {
                     "success": False,
                     "text": "",
@@ -468,9 +620,11 @@ class AudioProcessor:
                     "status": status_str,
                 }
 
-            # 4. 音声圧縮フェーズ (TOCTOU防止: インメモリ verified_pcm を最優先し、未検証ディスクフォールバックを完全遮断)
+            # 4. 完全オンメモリ音声圧縮フェーズ (TOCTOU 防止 ＋ 一時ファイル完全ゼロ)
             is_internal = self._is_internal_record(wav_filepath, is_external=is_external)
             verified_pcm = details.get("verified_pcm")
+            if isinstance(verified_pcm, bytearray):
+                buffers_to_zero.append(verified_pcm)
 
             # A. 検証済み PCM が存在する場合 (内部録音、または 16-bit PCM WAV の外部音声)
             if verified_pcm is not None:
@@ -478,7 +632,7 @@ class AudioProcessor:
                 channels = details.get("channels")
 
                 if (
-                    not isinstance(verified_pcm, bytes)
+                    not isinstance(verified_pcm, (bytes, bytearray))
                     or len(verified_pcm) == 0
                     or type(samplerate) is not int
                     or samplerate <= 0
@@ -497,24 +651,13 @@ class AudioProcessor:
                     }
 
                 _notify_progress("compressing", "Ogg Opus 圧縮・サイズ検証中...")
-                compressed_filepath = str(
-                    get_app_temp_dir() / f"temp_opus_{uuid.uuid4().hex[:8]}.ogg"
+                audio_bytes = self._compress_pcm_to_opus_bytes(
+                    verified_pcm,
+                    samplerate,
+                    channels,
                 )
-                from opus_encoder import encode_pcm_to_opus_safe
 
-                try:
-                    encode_pcm_to_opus_safe(
-                        verified_pcm,
-                        samplerate,
-                        channels,
-                        compressed_filepath,
-                    )
-                except Exception as e:
-                    _remove_temp_file_safe(compressed_filepath)
-                    safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
-                    raise AudioConversionError(f"インメモリ PCM の Ogg Opus 圧縮に失敗しました: {safe_err}")
-
-            # B. 外部音声で非PCM形式 (MP3/M4A等) の場合 (TEST環境かつ明示的同意済みに限定)
+            # B. 外部音声で非PCM形式 (MP3/M4A 等) の場合 (TEST 環境かつ明示的同意済みに限定)
             elif (
                 is_external
                 and not is_internal
@@ -523,10 +666,11 @@ class AudioProcessor:
                 and status == ProvenanceStatus.UNSIGNED_UNKNOWN
             ):
                 _notify_progress("compressing", "外部音声の変換・圧縮中...")
-                converted_wav, is_temp_wav = self._convert_to_pcm_wav_if_needed(
+                ext_pcm_buf, ext_sr, ext_ch = self._decode_external_to_pcm_in_memory(
                     wav_filepath, is_external=True
                 )
-                compressed_filepath = self._compress_to_opus(converted_wav)
+                buffers_to_zero.append(ext_pcm_buf)
+                audio_bytes = self._compress_pcm_to_opus_bytes(ext_pcm_buf, ext_sr, ext_ch)
 
             # C. 内部録音で verified_pcm が欠落している場合
             elif is_internal and verified_pcm is None:
@@ -554,9 +698,9 @@ class AudioProcessor:
                     "status": "COMPRESSION_DENIED",
                 }
 
-            opus_size = os.path.getsize(compressed_filepath)
+            opus_size = len(audio_bytes)
 
-            # 4. ペイロードサイズ事前検証 (20MB 上限, Base64 + プロンプト + JSON)
+            # 5. ペイロードサイズ事前検証 (20MB 上限, Base64 + プロンプト + JSON)
             is_valid, reason, estimated_bytes = validate_audio_transmission_size(
                 opus_bytes_len=opus_size,
                 prompt_text=prompt_text,
@@ -565,10 +709,6 @@ class AudioProcessor:
             )
             if not is_valid:
                 raise AudioSizeExceededError(reason)
-
-            # 5. 音声バイト列の読み込み
-            with open(compressed_filepath, "rb") as f:
-                audio_bytes = f.read()
 
             system_instruction = DEFAULT_SYSTEM_INSTRUCTION
 
@@ -586,7 +726,7 @@ class AudioProcessor:
                 request = SoapGenerationRequest(
                     audio_bytes=audio_bytes,
                     mime_type="audio/ogg",
-                    filename=os.path.basename(compressed_filepath),
+                    filename="audio.ogg",
                     system_instruction=system_instruction,
                     user_prompt=prompt_text,
                     wav_filepath=wav_filepath,
@@ -780,8 +920,10 @@ class AudioProcessor:
                 "source_retained": os.path.exists(wav_filepath),
             }
         finally:
-            # 一時 Opus ファイルの確実なクリーンアップ
-            _remove_temp_file_safe(compressed_filepath)
-            # 外部ファイル変換用一時 WAV のクリーンアップ
-            if is_temp_wav:
-                _remove_temp_file_safe(converted_wav)
+            # 平文 PCM バッファのベストエフォートゼロ埋め解放
+            for buf in buffers_to_zero:
+                secure_zero_bytearray(buf)
+            buffers_to_zero.clear()
+            if isinstance(details, dict):
+                details.pop("verified_pcm", None)
+            audio_bytes = None

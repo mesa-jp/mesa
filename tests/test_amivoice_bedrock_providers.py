@@ -539,15 +539,7 @@ class TestAIClientAndCatalogIntegration(unittest.TestCase):
             )
             mock_validator.is_transmission_permitted.return_value = True
 
-            def fake_encode(raw_pcm, sr, ch, out_path):
-                with open(out_path, "wb") as out_f:
-                    out_f.write(b"OggS-fake-opus-payload")
-                return 22
-
-            from pathlib import Path
-
-            with patch("audio_processor.get_app_temp_dir", return_value=Path(tmpdir)), \
-                 patch("opus_encoder.encode_pcm_to_opus_safe", side_effect=fake_encode), \
+            with patch("audio_processor.encode_pcm_to_opus_bytes", return_value=b"OggS-fake-opus-payload"), \
                  patch("audio_processor.validate_audio_transmission_size", return_value=(True, "", 22)), \
                  patch.object(
                      ai,
