@@ -444,14 +444,7 @@ class TestAudioProcessorValidationEnforcement(unittest.TestCase):
             return st, det
 
         with patch.object(self.validator, "validate_in_memory", side_effect=validate_and_tamper_disk), \
-             patch("opus_encoder.encode_pcm_to_opus_safe") as mock_encode_pcm:
-
-            def mock_encode(pcm, rate, ch, out_path):
-                with open(out_path, "wb") as f:
-                    f.write(b"OGG_OPUS_MOCK_DATA")
-                return len(b"OGG_OPUS_MOCK_DATA")
-
-            mock_encode_pcm.side_effect = mock_encode
+             patch("audio_processor.encode_pcm_to_opus_bytes", return_value=b"OGG_OPUS_MOCK_DATA") as mock_encode_pcm:
 
             res = self.processor.process_audio(
                 wav_path,
@@ -461,7 +454,7 @@ class TestAudioProcessorValidationEnforcement(unittest.TestCase):
             )
 
             self.assertTrue(res.get("success"), f"TOCTOU 耐性実証に失敗: {res.get('detail')}")
-            # encode_pcm_to_opus_safe が呼ばれ、破壊されたディスクではなく改変前の検証済み PCM が渡されたこと
+            # encode_pcm_to_opus_bytes が呼ばれ、破壊されたディスクではなく改変前の検証済み PCM が渡されたこと
             mock_encode_pcm.assert_called_once()
             pcm_arg = mock_encode_pcm.call_args[0][0]
             self.assertEqual(len(pcm_arg), 16000)
@@ -508,20 +501,13 @@ class TestAudioProcessorValidationEnforcement(unittest.TestCase):
         self.assertEqual(res_no_consent.get("status"), "UNSIGNED_UNKNOWN")
         self.mock_client.client.models.generate_content.assert_not_called()
 
-        # B. 同意あり (user_consented=True) -> 変換および圧縮が呼び出されること
-        fake_conv_wav = self._create_signed_wav("temp_conv.wav")
+        # B. 同意あり (user_consented=True) -> オンメモリ変換および圧縮が呼び出されること
+        fake_pcm = bytearray(b"\x01\x02" * 1600)
         with patch.object(
-            self.processor, "_convert_to_pcm_wav_if_needed", return_value=(fake_conv_wav, True)
+            self.processor, "_decode_external_to_pcm_in_memory", return_value=(fake_pcm, 16000, 1)
         ) as mock_conv, \
-             patch.object(self.processor, "_compress_to_opus", return_value="fake.ogg") as mock_comp, \
-             patch("audio_processor.validate_audio_transmission_size", return_value=(True, "", 100)), \
-             patch("os.path.getsize", return_value=100), \
-             patch("builtins.open") as mock_open:
-
-            mock_f = MagicMock()
-            mock_f.read.return_value = b"FAKE_OPUS"
-            mock_f.__enter__.return_value = mock_f
-            mock_open.return_value = mock_f
+             patch.object(self.processor, "_compress_pcm_to_opus_bytes", return_value=b"FAKE_OPUS") as mock_comp, \
+             patch("audio_processor.validate_audio_transmission_size", return_value=(True, "", 100)):
 
             res_consent = self.processor.process_audio(
                 ext_path,
@@ -532,7 +518,9 @@ class TestAudioProcessorValidationEnforcement(unittest.TestCase):
             )
             self.assertTrue(res_consent.get("success"))
             mock_conv.assert_called_once_with(ext_path, is_external=True)
-            mock_comp.assert_called_once_with(fake_conv_wav)
+            mock_comp.assert_called_once()
+            # finally で平文 PCM バッファがゼロ埋め解放されていること
+            self.assertEqual(len(fake_pcm), 0)
 
     # =========================================================================
     # 17. Fail-Closed 共通保証: 原音保全・AI未呼出・戻り値スキーマ

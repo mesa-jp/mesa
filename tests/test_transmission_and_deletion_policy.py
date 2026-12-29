@@ -628,7 +628,7 @@ class TestStep4TransmissionAndDeletionPolicy(unittest.TestCase):
                     raise PermissionError("Locked external file")
                 return orig_open(file_to_open, *args, **kwargs)
 
-            with patch("subprocess.run") as mock_subprocess, \
+            with patch("subprocess.Popen") as mock_subprocess, \
                  patch("builtins.open", side_effect=mock_open_locked_ext):
                 res = processor.process_audio(
                     locked_ext,
@@ -642,18 +642,15 @@ class TestStep4TransmissionAndDeletionPolicy(unittest.TestCase):
                 self.assertIn("アクセス拒否", res.get("message", ""))
                 mock_subprocess.assert_not_called()
 
-            # B. 外部音声が非PCM形式でアクセス可能かつFFmpegが存在する場合 -> FFmpegを呼び出す
+            # B. 外部音声が非PCM形式でアクセス可能かつFFmpegが存在する場合 -> オンメモリデコードを呼び出す
             non_pcm_ext = os.path.join(ext_dir, "external_audio.mp3")
             with open(non_pcm_ext, "wb") as f:
                 f.write(b"valid_accessible_mp3_data")
 
-            temp_conv_wav = self._create_wav("temp_conv.wav", 0.5)
-
-            with patch.object(processor, "_convert_to_pcm_wav_if_needed", return_value=(temp_conv_wav, True)) as mock_conv, \
-                 patch("audio_processor.encode_wav_to_opus_safe") as mock_encode, \
-                 patch("audio_processor.validate_audio_transmission_size", return_value=(True, "", 100)), \
-                 patch("os.path.getsize", return_value=100), \
-                 patch("builtins.open", MagicMock()):
+            fake_ext_pcm = bytearray(b"\x00\x00" * 1600)
+            with patch.object(processor, "_decode_external_to_pcm_in_memory", return_value=(fake_ext_pcm, 16000, 1)) as mock_conv, \
+                 patch("audio_processor.encode_pcm_to_opus_bytes", return_value=b"OggS" + b"\x00" * 96) as mock_encode, \
+                 patch("audio_processor.validate_audio_transmission_size", return_value=(True, "", 100)):
                 mock_client.profile.model = "gemini-2.5-flash"
                 mock_client.client.models.generate_content.return_value = MagicMock(text="SOAP from external", candidates=[MagicMock(finish_reason="STOP")])
 
@@ -666,6 +663,7 @@ class TestStep4TransmissionAndDeletionPolicy(unittest.TestCase):
                     current_env="TEST",
                 )
                 mock_conv.assert_called_once_with(non_pcm_ext, is_external=True)
+                mock_encode.assert_called_once()
 
         finally:
             shutil.rmtree(ext_dir, ignore_errors=True)

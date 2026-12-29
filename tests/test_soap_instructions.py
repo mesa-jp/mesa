@@ -211,18 +211,7 @@ class TestSoapInstructions(unittest.TestCase):
         from audio_provenance_validator import AudioProvenanceValidator
         val = AudioProvenanceValidator()
 
-        with patch.object(processor, "_compress_to_opus") as mock_compress, \
-             patch("opus_encoder.encode_pcm_to_opus_safe") as mock_pcm_opus:
-            # Opusファイルのダミー作成
-            dummy_ogg = Path(self.temp_dir.name) / "test_sample.ogg"
-            with open(dummy_ogg, "wb") as f:
-                f.write(b"OggS" + b"\x00" * 100)
-            mock_compress.return_value = str(dummy_ogg)
-
-            def fake_pcm_encode(pcm, sr, ch, out_path):
-                with open(out_path, "wb") as f:
-                    f.write(b"OggS" + b"\x00" * 100)
-            mock_pcm_opus.side_effect = fake_pcm_encode
+        with patch("audio_processor.encode_pcm_to_opus_bytes", return_value=b"OggS" + b"\x00" * 100):
 
             cases = [
                 ("custom_soap", custom_soap, True),
@@ -305,11 +294,7 @@ class TestSoapInstructions(unittest.TestCase):
             wf.setframerate(16000)
             wf.writeframes(b"\x00\x00" * 1600)
 
-        with patch("opus_encoder.encode_pcm_to_opus_safe") as mock_pcm_opus:
-            def fake_pcm_encode(pcm, sr, ch, out_path):
-                with open(out_path, "wb") as f:
-                    f.write(b"OggS" + b"\x00" * 100)
-            mock_pcm_opus.side_effect = fake_pcm_encode
+        with patch("audio_processor.encode_pcm_to_opus_bytes", return_value=b"OggS" + b"\x00" * 100):
 
             res = processor.process_audio(
                 str(dummy_wav),

@@ -107,6 +107,26 @@ from key_vault_manager import (
     KeyringPendingReason,
 )
 from audio_provenance_validator import AudioProvenanceValidator, ProvenanceStatus
+from audio_retention_policy import (
+    AudioRetentionMode,
+    AudioRetentionPolicy,
+    DeletionOutcome,
+    delete_recording_with_dek,
+)
+from encrypted_audio_container import (
+    ContainerStatus,
+    MESAENC_EXTENSION,
+    decrypt_and_verify_mesaenc_file,
+    inspect_mesaenc_file,
+    parse_mesaenc_header_file,
+    recover_crashed_mesaenc_file,
+    secure_zero_bytearray,
+)
+from recording_key_store import (
+    InMemoryDekStore,
+    RecordingKeyStore,
+    WindowsKeyringDekStore,
+)
 import keyring
 import ctk_messagebox
 import ui_theme
@@ -146,17 +166,18 @@ def app_font(size: int = 12, weight: str = "normal") -> ctk.CTkFont:
     return ctk.CTkFont(family=DEFAULT_JP_FONT, size=size, weight=weight)
 
 
-# 現行 audio_recorder.py が生成する命名規則の完全一致ホワイトリスト
-# 確定ファイル: YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS_ENV_xxxxxxxx.wav (8桁日付_6桁時刻-8桁日付_6桁時刻_ENV_8文字小文字hex.wav)
-PROD_FINAL_PATTERN = re.compile(r"^\d{8}_\d{6}-\d{8}_\d{6}_PROD_[0-9a-f]{8}\.wav$", re.IGNORECASE)
-PROD_TEMP_PATTERN = re.compile(r"^temp_recording_PROD_[0-9a-f]{8}\.wav$", re.IGNORECASE)
+# 現行 audio_recorder.py が生成する命名規則の完全一致ホワイトリスト（.mesaenc / レガシー .wav 両対応）
+# 確定ファイル: YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS_ENV_xxxxxxxx.(mesaenc|wav)
+PROD_FINAL_PATTERN = re.compile(r"^\d{8}_\d{6}-\d{8}_\d{6}_PROD_[0-9a-f]{8}\.(?:mesaenc|wav)$", re.IGNORECASE)
+PROD_TEMP_PATTERN = re.compile(r"^temp_recording_PROD_[0-9a-f]{8}\.(?:mesaenc|wav)$", re.IGNORECASE)
 
-TEST_FINAL_PATTERN = re.compile(r"^\d{8}_\d{6}-\d{8}_\d{6}_TEST_[0-9a-f]{8}\.wav$", re.IGNORECASE)
-TEST_TEMP_PATTERN = re.compile(r"^temp_recording_TEST_[0-9a-f]{8}\.wav$", re.IGNORECASE)
+TEST_FINAL_PATTERN = re.compile(r"^\d{8}_\d{6}-\d{8}_\d{6}_TEST_[0-9a-f]{8}\.(?:mesaenc|wav)$", re.IGNORECASE)
+TEST_TEMP_PATTERN = re.compile(r"^temp_recording_TEST_[0-9a-f]{8}\.(?:mesaenc|wav)$", re.IGNORECASE)
 
-# MeSA標準録音ファイル名パターン: YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS[_ENV]_xxxxxxxx.wav
+# MeSA標準録音ファイル名パターン: YYYYMMDD_HHMMSS-YYYYMMDD_HHMMSS[_ENV]_xxxxxxxx.(mesaenc|wav)
 STANDARD_WAV_PATTERN = re.compile(
-    r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})-(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_([A-Za-z0-9]+))?_([a-zA-Z0-9]+)\.wav$"
+    r"^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})-(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_([A-Za-z0-9]+))?_([a-zA-Z0-9]+)\.(?:mesaenc|wav)$",
+    re.IGNORECASE,
 )
 
 # 初期プレースホルダー理念テキスト (Yu Gothic UI, 中央揃え, MeSAアクロスティック)
@@ -241,26 +262,8 @@ class RecordingLifecycleStatus(str, Enum):
 
 
 def is_audio_deletion_permitted(env: str, mode: str, is_external: bool) -> bool:
-    """音声ファイル自動削除の許可判定（明示的ホワイトリスト方式 / B04仕様）
-
-    【許可条件】
-    1. PRODUCTION かつ normal かつ is_external is False
-    2. TEST かつ normal かつ is_external is False
-
-    上記以外の組み合わせ、未知の値、None、型不一致、判定不能時はすべて False（削除禁止）。
-    """
-    try:
-        if is_external is not False:
-            return False
-        if not isinstance(env, str) or not isinstance(mode, str):
-            return False
-        if env == "PRODUCTION" and mode == "normal":
-            return True
-        if env == "TEST" and mode == "normal":
-            return True
-        return False
-    except Exception:
-        return False
+    """音声ファイル自動削除の許可判定（明示的ホワイトリスト方式 / audio_retention_policy 委譲）"""
+    return AudioRetentionPolicy.is_soap_receipt_deletion_allowed_by_whitelist(env, mode, is_external)
 
 
 class MeSAPrototypeApp(ctk.CTk):
@@ -270,12 +273,18 @@ class MeSAPrototypeApp(ctk.CTk):
     @classmethod
     def get_wav_origin_env_from_file(cls, filepath: str) -> Optional[str]:
         """
-        WAVファイルの末尾120バイトのMESAチャンクを高速に確認し、
-        暗号化された出自環境 ('PROD' または 'TEST') を返す。
-        MESAチャンクが存在しない、または破損している場合は None を返す。
+        暗号化コンテナ (`.mesaenc` 先頭 48B ヘッダ) またはレガシー WAV の末尾 120B MESA チャンクを
+        高速に確認し、出自環境 ('PROD' または 'TEST') を返す。
         """
         if not filepath or not os.path.exists(filepath):
             return None
+        try:
+            # 1. .mesaenc 固定ヘッダ (先頭 48B) の高速判定
+            hdr, err_st, _ = parse_mesaenc_header_file(filepath)
+            if err_st is None and hdr is not None and hdr.env in ("PROD", "TEST"):
+                return hdr.env
+        except Exception:
+            pass
         try:
             file_size = os.path.getsize(filepath)
             if file_size < 120:
@@ -390,6 +399,7 @@ class MeSAPrototypeApp(ctk.CTk):
         records_dir: str = None,
         single_instance_locker: SingleInstanceLocker = None,
         require_terms_consent: Optional[bool] = None,
+        dek_store: Optional[RecordingKeyStore] = None,
     ):
         super().__init__()
 
@@ -424,8 +434,22 @@ class MeSAPrototypeApp(ctk.CTk):
         self.records_dir = records_dir or get_default_records_dir()
         os.makedirs(self.records_dir, exist_ok=True)
 
-        # 録音マネージャー
-        self.recorder = AudioRecorder(output_dir=self.records_dir, sample_rate=16000, channels=1)
+        # 録音ファイル単位 DEK ストア＆保持ポリシー（本番は Windows 資格情報マネージャー、自動テストはメモリ）
+        if dek_store is not None:
+            self.dek_store: RecordingKeyStore = dek_store
+        elif _is_test_automation_mode():
+            self.dek_store = InMemoryDekStore()
+        else:
+            self.dek_store = WindowsKeyringDekStore(get_keyring_service_name())
+        self.retention_policy = AudioRetentionPolicy(AudioRetentionMode.DELETE_ON_SOAP_RECEIPT)
+
+        # 録音マネージャー（必ず key_store を渡し、オンザフライ .mesaenc 暗号化録音へ固定）
+        self.recorder = AudioRecorder(
+            output_dir=self.records_dir,
+            sample_rate=16000,
+            channels=1,
+            key_store=self.dek_store,
+        )
 
         # 1. 鍵管理・出自検証マネージャーの初期化 (ConfigManager より前に実行し初回起動時の誤判定を防止)
         self.vault_manager = None
@@ -509,7 +533,11 @@ class MeSAPrototypeApp(ctk.CTk):
             self.vault_pending_reason = KeyringPendingReason.CREDENTIAL_ACCESS_ERROR
             self.logger.warning(f"KeyringVaultManager 初期化例外: {get_safe_error_summary(e)}")
 
-        self.validator = AudioProvenanceValidator(self.active_key, self.active_key_id)
+        self.validator = AudioProvenanceValidator(
+            self.active_key,
+            self.active_key_id,
+            key_store=self.dek_store,
+        )
 
         # 2. 設定マネージャーの初期化 (鍵管理の初回判定完了後に実行)
         try:
@@ -554,10 +582,13 @@ class MeSAPrototypeApp(ctk.CTk):
         self._is_closing = False
         self._app_settings_anomaly_warned = False
 
-        # 再生・シーク状態管理 (sounddevice + CTkSlider)
+        # 再生・シーク状態管理 (sounddevice + CTkSlider / オンメモリ PCM ゼロ埋め対応)
         self.playback_after_id = None
         self.playback_audio_data = None
-        self.playback_samplerate = 44100
+        self._playback_pcm_buffer: Optional[bytearray] = None
+        self._playback_filepath: Optional[str] = None
+        self._record_duration_map: dict[str, float] = {}
+        self.playback_samplerate = 16000
         self.playback_channels = 1
         self.playback_duration = 0.0
         self.playback_start_timestamp = 0.0
@@ -590,10 +621,13 @@ class MeSAPrototypeApp(ctk.CTk):
         # 起動時一時中間ファイルクリーンアップ (使い捨て中間ファイルのみ)
         self.cleanup_disposable_temp_files_on_startup()
 
-        # クラッシュ等で未確定のまま残された録音の自動復元・昇格 (F-06)
+        # クラッシュ等で未確定のまま残された録音の自動復元 (F-06 / .mesaenc ＋ 旧 .wav 両対応)
         recovered_files = self.recover_interrupted_recordings_on_startup()
         if recovered_files:
             self.logger.info(f"起動時クラッシュ録音リカバリ完了: {len(recovered_files)}件復元")
+
+        # 起動時孤児 DEK 清掃（確定済み・仮名・復旧待ち・進行中 .mesaenc を全保護したうえで孤児のみ削除）
+        self.cleanup_orphan_deks_on_startup()
 
         # 起動時 PROD 残存音声の検知と警告 (自動削除は廃止・安全保持)
         remaining_prod = self.detect_remaining_prod_audio_on_startup()
@@ -635,17 +669,143 @@ class MeSAPrototypeApp(ctk.CTk):
     # ------------------------------------------------------------------
     # 音声クリーンアップおよび残存音声検知・リカバリ (起動時・終了時)
     # ------------------------------------------------------------------
+    def _delete_recording_file(
+        self,
+        filepath: str,
+        *,
+        known_rec_id: Optional[str] = None,
+    ) -> DeletionOutcome:
+        """録音ファイル (`.mesaenc` / 旧 `.wav`) と付随 DEK / `.meta` を単一経路で安全に一体削除する。"""
+        if filepath and getattr(self, "_playback_filepath", None):
+            try:
+                if os.path.abspath(filepath) == os.path.abspath(self._playback_filepath):
+                    self._clear_playback_buffer()
+            except Exception:
+                pass
+        elif getattr(self, "is_playing", False):
+            self._clear_playback_buffer()
+
+        outcome = delete_recording_with_dek(
+            filepath,
+            getattr(self, "dek_store", None),
+            remove_file_fn=_remove_file_with_retry,
+            known_rec_id=known_rec_id,
+        )
+        if outcome.file_deleted and not outcome.dek_deleted:
+            self.logger.warning(
+                f"録音ファイル削除後の DEK 破棄に失敗しました (次回起動時の孤児清掃で再試行): err={PrivacySanitizingFilter.sanitize_text(str(outcome.error or ''))}"
+            )
+        return outcome
+
+    def cleanup_orphan_deks_on_startup(self):
+        """起動時に records_dir に実体のない孤児 DEK のみを安全に清掃する（Fail-Closed）。"""
+        dek_store = getattr(self, "dek_store", None)
+        if dek_store is None:
+            return None
+        protected_ids: set[str] = set()
+        active_rid = getattr(getattr(self, "recorder", None), "active_rec_id", None)
+        if active_rid:
+            protected_ids.add(active_rid)
+        try:
+            res = dek_store.cleanup_orphan_keys(
+                self.records_dir,
+                protected_rec_ids=protected_ids,
+            )
+            if res.aborted:
+                self.logger.warning(
+                    f"起動時孤児DEK清掃を安全中断 (Fail-Closed): reason={res.aborted_reason}"
+                )
+            else:
+                self.logger.info(
+                    f"起動時孤児DEK清掃完了: 対象鍵={res.scanned_keys}件, 保護={res.referenced_rec_ids + res.protected_rec_ids}件, 削除={len(res.deleted_rec_ids)}件"
+                )
+            return res
+        except Exception as e:
+            self.logger.warning(f"起動時孤児DEK清掃で例外: {get_safe_error_summary(e)}")
+            return None
+
     def recover_interrupted_recordings_on_startup(self) -> list[str]:
         """
-        起動時に、前回クラッシュ等で未確定のまま残された録音一時ファイル（temp_recording_*.wav）を走査。
-        ペアとなるセッション開始証明ファイル（.meta）の HMAC 署名を検証し、正当な MeSA 録音であれば
-        正規の MESA 署名を確定付与して正規ファイル（YYYYMMDD_..._PROD_...wav）へ復元昇格する。
+        起動時に、前回クラッシュ等で未確定のまま残された録音ファイルを走査・復旧する。
+        1. 暗号化コンテナ (`.mesaenc`):
+           - `temp_recording_*.mesaenc` に対し `recover_crashed_mesaenc_file()` で末尾半端バイトを安全に切り詰め、
+             1 フレーム以上認証できた場合は正規ファイル名 (`YYYYMMDD_..._ENV_...mesaenc`) へリネームする
+             （`is_final=0` は維持され、UI では `[復旧]` として表示される）。
+           - 0 フレーム空クラッシュ (`INCOMPLETE_EMPTY`) はファイルと DEK を一体削除する。
+           - 既にリネーム済みの `*.mesaenc` に未切り詰め末尾が残っている場合も安全に切り詰める。
+        2. レガシー `.wav` + `.meta`:
+           - 旧バージョン由来の未確定 `temp_recording_*.wav` の復旧互換を維持する。
         """
-        recovered = []
+        recovered: list[str] = []
         if not os.path.exists(self.records_dir):
             return recovered
 
-        # 鍵情報の準備
+        # --- 1. .mesaenc クラッシュ復旧スキャン ---
+        dek_store = getattr(self, "dek_store", None)
+        if dek_store is not None:
+            try:
+                for fname in list(os.listdir(self.records_dir)):
+                    if not fname.lower().endswith(MESAENC_EXTENSION):
+                        continue
+                    mesaenc_path = os.path.join(self.records_dir, fname)
+                    if not os.path.isfile(mesaenc_path):
+                        continue
+
+                    if fname.startswith("temp_recording_"):
+                        info = recover_crashed_mesaenc_file(mesaenc_path, dek_store)
+                        if info.status == ContainerStatus.INCOMPLETE_EMPTY:
+                            self._delete_recording_file(
+                                mesaenc_path,
+                                known_rec_id=info.header.rec_id if info.header else None,
+                            )
+                            self.logger.info("起動時クラッシュ録音スキャン: 0フレーム空 .mesaenc と DEK を破棄")
+                            continue
+
+                        if info.status in (
+                            ContainerStatus.INCOMPLETE_CRASH,
+                            ContainerStatus.VALID_COMPLETED,
+                            ContainerStatus.VALID_INTERRUPTED,
+                        ) and info.header is not None and info.frame_count >= 1:
+                            env_tag = "PROD" if info.header.env == "PROD" else "TEST"
+                            try:
+                                st = datetime.datetime.fromtimestamp(info.header.created_utc_ms / 1000.0)
+                            except Exception:
+                                st = datetime.datetime.now()
+                            try:
+                                et = datetime.datetime.fromtimestamp(os.path.getmtime(mesaenc_path))
+                            except Exception:
+                                et = datetime.datetime.now()
+                            unique_id = info.header.rec_id[:8]
+                            final_name = (
+                                f"{st.strftime('%Y%m%d_%H%M%S')}-{et.strftime('%Y%m%d_%H%M%S')}"
+                                f"_{env_tag}_{unique_id}{MESAENC_EXTENSION}"
+                            )
+                            final_path = os.path.join(self.records_dir, final_name)
+                            if os.path.exists(final_path):
+                                final_name = (
+                                    f"{st.strftime('%Y%m%d_%H%M%S')}-{et.strftime('%Y%m%d_%H%M%S')}"
+                                    f"_{env_tag}_{uuid.uuid4().hex[:8]}{MESAENC_EXTENSION}"
+                                )
+                                final_path = os.path.join(self.records_dir, final_name)
+                            try:
+                                os.rename(mesaenc_path, final_path)
+                                recovered.append(final_path)
+                                self.logger.info(
+                                    f"起動時クラッシュ録音リカバリ成功: (.mesaenc RECOVERED_{env_tag} 保持・要確認)"
+                                )
+                            except Exception as re_err:
+                                self.logger.warning(f".mesaenc リカバリリネーム失敗: {get_safe_error_summary(re_err)}")
+                    else:
+                        # 確定済み名の .mesaenc に末尾半端バイトが残っている場合のみ安全切り詰め
+                        info = inspect_mesaenc_file(mesaenc_path, dek_store)
+                        if info.status == ContainerStatus.INCOMPLETE_CRASH and info.truncated_tail_bytes > 0:
+                            recover_crashed_mesaenc_file(mesaenc_path, dek_store)
+                            recovered.append(mesaenc_path)
+                            self.logger.info("起動時クラッシュ録音リカバリ: .mesaenc 末尾半端バイトを安全切り詰め")
+            except Exception as e:
+                self.logger.warning(f"起動時 .mesaenc クラッシュスキャン中に例外: {get_safe_error_summary(e)}")
+
+        # --- 2. レガシー .wav + .meta クラッシュ復旧互換 ---
         key_info = None
         if hasattr(self, "active_key") and self.active_key and hasattr(self, "active_key_id") and self.active_key_id:
             key_info = {"hmac_key": self.active_key, "key_id": self.active_key_id}
@@ -1120,7 +1280,11 @@ class MeSAPrototypeApp(ctk.CTk):
         self.active_key_info = key_info
         self.active_key = key_info.get("hmac_key")
         self.active_key_id = key_info.get("key_id")
-        self.validator = AudioProvenanceValidator(self.active_key, self.active_key_id)
+        self.validator = AudioProvenanceValidator(
+            self.active_key,
+            self.active_key_id,
+            key_store=getattr(self, "dek_store", None),
+        )
         self.logger.info(f"KeyringVaultManager 有効化完了: KeyID={self.active_key_id}, Status={self.vault_status.value}")
 
     def _check_and_notify_vault_state_on_startup(self):
@@ -1689,7 +1853,7 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self.status_label = ctk.CTkLabel(
             self.footer_frame,
-            text="準備完了 | プロファイル: TEST - AI Studio | エンコーダ: libopusenc (16kHz / 24kbps)",
+            text="準備完了 | プロファイル: TEST - AI Studio | エンコーダ: libopusenc (16kHz / 32kbps)",
             font=app_font(size=11),
             text_color=ui_theme.resolve_color(ui_theme.TEXT_STATUS_NORMAL),
             anchor="w",
@@ -2262,6 +2426,7 @@ class MeSAPrototypeApp(ctk.CTk):
         is_recovered: bool = False,
         status_prefix: Optional[str] = None,
         prov_status: Optional[ProvenanceStatus] = None,
+        is_legacy_wav: bool = False,
     ) -> tuple[str, str]:
         """
         録音一覧用の表示文字列と文字色を生成する（MESA v2 録音状態・復旧状態・出自検証対応）。
@@ -2325,6 +2490,8 @@ class MeSAPrototypeApp(ctk.CTk):
         else:
             prefix = ""
 
+        legacy_suffix = "[旧形式・未暗号化]" if is_legacy_wav else ""
+
         m = STANDARD_WAV_PATTERN.match(fname)
         if m:
             y1, mo1, d1, h1, mi1, s1, y2, mo2, d2, h2, mi2, s2, env_part, hex_id = m.groups()
@@ -2336,23 +2503,25 @@ class MeSAPrototypeApp(ctk.CTk):
             else:
                 date_part = f"{int(mo1)}月{int(d1)}日"
                 time_part = f"{int(h1):02d}時{int(mi1):02d}分～{int(mo2)}月{int(d2)}日 {int(h2):02d}時{int(mi2):02d}分"
-            display_str = f"{prefix}{env_label} {date_part} {time_part}　{dur_jp} ({hex_id})"
+            display_str = f"{prefix}{env_label}{legacy_suffix} {date_part} {time_part}　{dur_jp} ({hex_id})"
             return display_str, fg_color
         else:
             dur_m, dur_s = divmod(max(0, int(round(dur_sec))), 60)
             dur_str = f"{dur_m:02d}:{dur_s:02d}"
-            display_str = f"{prefix}{env_label}[{dur_str}] {fname}"
+            display_str = f"{prefix}{env_label}{legacy_suffix}[{dur_str}] {fname}"
             return display_str, fg_color
 
     def refresh_records_list(self):
-        """records ディレクトリの実ファイルを走査して一覧を同期"""
+        """records ディレクトリの実ファイル (`.mesaenc` および旧 `.wav`) を走査して一覧を同期"""
         self.listbox.delete(0, "end")
         self._record_map = {}
+        self._record_duration_map = {}
         found_files = []
         if os.path.exists(self.records_dir):
             try:
                 for f in os.listdir(self.records_dir):
-                    if f.endswith(".wav"):
+                    lower_f = f.lower()
+                    if lower_f.endswith(MESAENC_EXTENSION) or lower_f.endswith(".wav"):
                         full_path = os.path.join(self.records_dir, f)
                         mtime = os.path.getmtime(full_path)
                         found_files.append((mtime, f, full_path))
@@ -2366,71 +2535,126 @@ class MeSAPrototypeApp(ctk.CTk):
 
         for idx, (_, fname, full_path) in enumerate(found_files):
             dur_sec = 0.0
-            try:
-                with wave.open(full_path, "rb") as wf:
-                    frames = wf.getnframes()
-                    rate = wf.getframerate()
-                    if rate > 0:
-                        dur_sec = frames / float(rate)
-            except Exception:
-                pass
-            key_info = self._get_active_key_info() if hasattr(self, "_get_active_key_info") else None
-            lifecycle_st = self.get_recording_lifecycle_status(full_path, key_info=key_info)
-
             status_prefix = ""
             prov_status = None
             env_tag = "UNKNOWN"
+            is_legacy_wav = False
 
-            if lifecycle_st == RecordingLifecycleStatus.RECOVERED:
-                rec_info = self.get_recovered_audio_info(full_path, key_info=key_info)
-                if rec_info and rec_info.get("env") in ("PROD", "TEST"):
-                    env_tag = rec_info["env"]
-                    status_prefix = "[復旧]"
-                    prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+            if fname.lower().endswith(MESAENC_EXTENSION):
+                dek_store = getattr(self, "dek_store", None)
+                if dek_store is not None:
+                    info = inspect_mesaenc_file(full_path, dek_store)
+                    dur_sec = info.duration_sec
+                    if info.status == ContainerStatus.VALID_COMPLETED and info.header is not None:
+                        env_tag = info.header.env
+                        status_prefix = ""
+                        prov_status = (
+                            ProvenanceStatus.VERIFIED_PROD
+                            if env_tag == "PROD"
+                            else ProvenanceStatus.VERIFIED_TEST
+                        )
+                    elif info.status == ContainerStatus.VALID_INTERRUPTED and info.header is not None:
+                        # アプリ生存中のマイク切断・入力オーバーフロー等 -> [録音中断]
+                        env_tag = info.header.env
+                        status_prefix = "[録音中断]"
+                        prov_status = (
+                            ProvenanceStatus.VERIFIED_PROD
+                            if env_tag == "PROD"
+                            else ProvenanceStatus.VERIFIED_TEST
+                        )
+                    elif info.status == ContainerStatus.INCOMPLETE_CRASH and info.header is not None:
+                        # 強制終了・電源断からの復旧 (is_final 欠落) -> [復旧]
+                        env_tag = info.header.env
+                        status_prefix = "[復旧]"
+                        prov_status = (
+                            ProvenanceStatus.VERIFIED_PROD
+                            if env_tag == "PROD"
+                            else ProvenanceStatus.VERIFIED_TEST
+                        )
+                    elif info.status == ContainerStatus.TAMPERED:
+                        status_prefix = ""
+                        prov_status = ProvenanceStatus.TAMPERED
+                        env_tag = info.header.env if info.header else self.detect_env_from_filename(full_path, records_dir=self.records_dir)
+                    elif info.status in (ContainerStatus.KEY_MISSING, ContainerStatus.KEY_STORE_ERROR):
+                        status_prefix = ""
+                        prov_status = ProvenanceStatus.UNVERIFIABLE_KEY_ID
+                        env_tag = info.header.env if info.header else self.detect_env_from_filename(full_path, records_dir=self.records_dir)
+                    else:
+                        status_prefix = ""
+                        prov_status = ProvenanceStatus.INVALID_WAV
+                        env_tag = info.header.env if info.header else self.detect_env_from_filename(full_path, records_dir=self.records_dir)
                 else:
-                    env_tag = "ENV_UNKNOWN"
-                    status_prefix = "[復旧]"
-                    prov_status = None
-            elif lifecycle_st == RecordingLifecycleStatus.UNKNOWN:
-                env_tag = "UNKNOWN"
-                status_prefix = "[要確認]"
-                prov_status = None
+                    prov_status = ProvenanceStatus.UNVERIFIABLE_KEY_ID
+                    env_tag = self.detect_env_from_filename(full_path, records_dir=self.records_dir)
             else:
-                prov_details = {}
-                raw_bytes = None
+                # 旧バージョン (v2.4.0-beta.1 以前) の未暗号化 .wav 互換読取
+                is_legacy_wav = True
                 try:
-                    with open(full_path, "rb") as rf:
-                        raw_bytes = rf.read()
+                    with wave.open(full_path, "rb") as wf:
+                        frames = wf.getnframes()
+                        rate = wf.getframerate()
+                        if rate > 0:
+                            dur_sec = frames / float(rate)
                 except Exception:
                     pass
+                key_info = self._get_active_key_info() if hasattr(self, "_get_active_key_info") else None
+                lifecycle_st = self.get_recording_lifecycle_status(full_path, key_info=key_info)
 
-                if raw_bytes is not None:
-                    validator = getattr(self, "validator", None)
-                    if not validator and (getattr(self, "active_key", None) or getattr(self, "active_key_id", None)):
-                        validator = AudioProvenanceValidator(getattr(self, "active_key", None), getattr(self, "active_key_id", None))
-
-                    if validator:
-                        try:
-                            prov_status, prov_details = validator.validate_in_memory(raw_bytes, filename=fname, is_external=False)
-                        except Exception:
-                            prov_status = ProvenanceStatus.INVALID_WAV
+                if lifecycle_st == RecordingLifecycleStatus.RECOVERED:
+                    rec_info = self.get_recovered_audio_info(full_path, key_info=key_info)
+                    if rec_info and rec_info.get("env") in ("PROD", "TEST"):
+                        env_tag = rec_info["env"]
+                        status_prefix = "[復旧]"
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
                     else:
+                        env_tag = "ENV_UNKNOWN"
+                        status_prefix = "[復旧]"
                         prov_status = None
+                elif lifecycle_st == RecordingLifecycleStatus.UNKNOWN:
+                    env_tag = "UNKNOWN"
+                    status_prefix = "[要確認]"
+                    prov_status = None
                 else:
-                    prov_status = ProvenanceStatus.INVALID_WAV
+                    prov_details = {}
+                    raw_bytes = None
+                    try:
+                        with open(full_path, "rb") as rf:
+                            raw_bytes = rf.read()
+                    except Exception:
+                        pass
 
-                if prov_status in (ProvenanceStatus.VERIFIED_PROD, ProvenanceStatus.VERIFIED_TEST):
-                    rec_status = prov_details.get("recording_status")
-                    mesa_version = prov_details.get("mesa_version", 1)
-                    if mesa_version == 2 and rec_status == RecordingStatus.COMPLETED:
-                        status_prefix = ""
+                    if raw_bytes is not None:
+                        validator = getattr(self, "validator", None)
+                        if not validator and (getattr(self, "active_key", None) or getattr(self, "active_key_id", None)):
+                            validator = AudioProvenanceValidator(
+                                getattr(self, "active_key", None),
+                                getattr(self, "active_key_id", None),
+                                key_store=getattr(self, "dek_store", None),
+                            )
+
+                        if validator:
+                            try:
+                                prov_status, prov_details = validator.validate_in_memory(raw_bytes, filename=fname, is_external=False)
+                            except Exception:
+                                prov_status = ProvenanceStatus.INVALID_WAV
+                        else:
+                            prov_status = None
                     else:
-                        status_prefix = "[要確認]"
-                    env_tag = "PROD" if prov_status == ProvenanceStatus.VERIFIED_PROD else "TEST"
-                else:
-                    status_prefix = ""
-                    env_tag = self.detect_env_from_filename(full_path, records_dir=self.records_dir)
+                        prov_status = ProvenanceStatus.INVALID_WAV
 
+                    if prov_status in (ProvenanceStatus.VERIFIED_PROD, ProvenanceStatus.VERIFIED_TEST):
+                        rec_status = prov_details.get("recording_status")
+                        mesa_version = prov_details.get("mesa_version", 1)
+                        if mesa_version == 2 and rec_status == RecordingStatus.COMPLETED:
+                            status_prefix = ""
+                        else:
+                            status_prefix = "[要確認]"
+                        env_tag = "PROD" if prov_status == ProvenanceStatus.VERIFIED_PROD else "TEST"
+                    else:
+                        status_prefix = ""
+                        env_tag = self.detect_env_from_filename(full_path, records_dir=self.records_dir)
+
+            self._record_duration_map[full_path] = dur_sec
             display_str, col = self._format_record_item(
                 fname,
                 env_tag,
@@ -2438,6 +2662,7 @@ class MeSAPrototypeApp(ctk.CTk):
                 is_recovered=(status_prefix != ""),
                 status_prefix=status_prefix,
                 prov_status=prov_status,
+                is_legacy_wav=is_legacy_wav,
             )
             self.listbox.insert("end", display_str)
             self.listbox.itemconfig(idx, fg=col)
@@ -2847,6 +3072,33 @@ class MeSAPrototypeApp(ctk.CTk):
     # ------------------------------------------------------------------
     # 録音イベント
     # ------------------------------------------------------------------
+    def _get_audio_duration_seconds(self, full_path: str) -> float:
+        """音声ファイル (`.mesaenc` / 旧 `.wav`) の再生長（秒）を安全に取得する。"""
+        if not full_path or not os.path.exists(full_path):
+            return 0.0
+        cached = getattr(self, "_record_duration_map", {}).get(full_path)
+        if cached is not None and cached >= 0.0:
+            return float(cached)
+        if full_path.lower().endswith(MESAENC_EXTENSION):
+            dek_store = getattr(self, "dek_store", None)
+            if dek_store is not None:
+                try:
+                    info = inspect_mesaenc_file(full_path, dek_store)
+                    if info.duration_sec >= 0.0:
+                        if hasattr(self, "_record_duration_map"):
+                            self._record_duration_map[full_path] = info.duration_sec
+                        return info.duration_sec
+                except Exception:
+                    pass
+            return 0.0
+        try:
+            with wave.open(full_path, "rb") as wf:
+                sr = wf.getframerate()
+                frames = wf.getnframes()
+                return frames / float(sr) if sr > 0 else 0.0
+        except Exception:
+            return 0.0
+
     def _on_listbox_select(self, event=None):
         selection = self.listbox.curselection()
         if selection:
@@ -2855,21 +3107,15 @@ class MeSAPrototypeApp(ctk.CTk):
             if not self.is_playing:
                 full_path = self._extract_filepath_from_entry(self.selected_record)
                 if os.path.exists(full_path):
-                    try:
-                        with wave.open(full_path, "rb") as wf:
-                            sr = wf.getframerate()
-                            frames = wf.getnframes()
-                            dur = frames / float(sr) if sr > 0 else 0.0
-                            self.playback_duration = dur
-                            if hasattr(self, "lbl_playback_time"):
-                                self.lbl_playback_time.configure(
-                                    text=f"00:00 / {self._format_seconds(dur)}"
-                                )
-                            if hasattr(self, "seek_slider"):
-                                self.seek_slider.set(0.0)
-                            self.playback_offset_seconds = 0.0
-                    except Exception:
-                        pass
+                    dur = self._get_audio_duration_seconds(full_path)
+                    self.playback_duration = dur
+                    if hasattr(self, "lbl_playback_time"):
+                        self.lbl_playback_time.configure(
+                            text=f"00:00 / {self._format_seconds(dur)}"
+                        )
+                    if hasattr(self, "seek_slider"):
+                        self.seek_slider.set(0.0)
+                    self.playback_offset_seconds = 0.0
 
     def _show_connection_unverified_warning_modal(self, status: str, callback_on_proceed: callable, active_profile=None):
         """接続テスト未実施・失敗時の警告モーダル (3つの選択肢)"""
@@ -3400,6 +3646,15 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception as e:
                 self.logger.warning(f"Error loading mic settings: {get_safe_error_summary(e)}")
 
+        # 安全ガード: 本番アプリの録音経路では暗号化コンテナ (key_store) を必須とし、未暗号化 .wav へのフォールバックを禁止
+        if isinstance(self.recorder, AudioRecorder) and not self.recorder.uses_encrypted_container:
+            self.set_status("録音開始エラー: 暗号化鍵ストアが未設定のため録音を中止しました", level="error")
+            self._show_error_dialog(
+                "録音開始エラー",
+                "ローカル音声暗号化ストアが初期化されていないため、安全のため録音を開始できません。",
+            )
+            return
+
         try:
             rec_kwargs = {
                 "device_name": mic_name,
@@ -3451,7 +3706,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self._update_timer()
         self._poll_vu_queue()
         self._sync_mini_gui()
-        self.set_status("● 録音中... (マイク入力受付中・SafeWaveWriter書き込み中)", level="normal")
+        self.set_status("● 録音中... (マイク入力受付中・オンザフライ暗号化記録中)", level="normal")
 
     def _on_record_stop(self):
         if not self.is_recording:
@@ -3498,22 +3753,63 @@ class MeSAPrototypeApp(ctk.CTk):
 
         if result:
             dur = result.get("duration", 0.0)
-            m, s = divmod(int(round(dur)), 60)
             fname = result["filename"]
             target_file = result.get("filepath") or os.path.join(self.records_dir, fname)
             env_tag = self.detect_env_from_filename(target_file, records_dir=self.records_dir)
             st_val = result.get("status") if isinstance(result, dict) else None
-            st_prefix = "[要確認]" if st_val and st_val != RecordingStatus.COMPLETED else ""
+            is_mesaenc_file = fname.lower().endswith(MESAENC_EXTENSION)
             prov_status = None
-            if hasattr(self, "validator") and self.validator and os.path.exists(target_file):
-                try:
-                    with open(target_file, "rb") as rf:
-                        raw_bytes = rf.read()
-                    prov_status, _ = self.validator.validate_in_memory(raw_bytes, filename=fname, is_external=False)
-                except Exception:
-                    prov_status = None
+
+            if is_mesaenc_file:
+                dek_store = getattr(self, "dek_store", None)
+                if dek_store is not None and os.path.exists(target_file):
+                    info = inspect_mesaenc_file(target_file, dek_store)
+                    if info.duration_sec > 0:
+                        dur = info.duration_sec
+                    if info.header is not None:
+                        env_tag = info.header.env
+                    if info.status == ContainerStatus.VALID_COMPLETED:
+                        st_prefix = ""
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+                    elif info.status == ContainerStatus.VALID_INTERRUPTED:
+                        st_prefix = "[録音中断]"
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+                    elif info.status == ContainerStatus.INCOMPLETE_CRASH:
+                        st_prefix = "[復旧]"
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+                    elif info.status == ContainerStatus.TAMPERED:
+                        st_prefix = ""
+                        prov_status = ProvenanceStatus.TAMPERED
+                    elif info.status in (ContainerStatus.KEY_MISSING, ContainerStatus.KEY_STORE_ERROR):
+                        st_prefix = ""
+                        prov_status = ProvenanceStatus.UNVERIFIABLE_KEY_ID
+                    else:
+                        st_prefix = ""
+                        prov_status = ProvenanceStatus.INVALID_WAV
+                else:
+                    st_prefix = "[録音中断]" if st_val == RecordingStatus.INTERRUPTED else ""
+            else:
+                st_prefix = "[要確認]" if st_val and st_val != RecordingStatus.COMPLETED else ""
+                if hasattr(self, "validator") and self.validator and os.path.exists(target_file):
+                    try:
+                        with open(target_file, "rb") as rf:
+                            raw_bytes = rf.read()
+                        prov_status, _ = self.validator.validate_in_memory(raw_bytes, filename=fname, is_external=False)
+                    except Exception:
+                        prov_status = None
+
+            if not hasattr(self, "_record_duration_map"):
+                self._record_duration_map = {}
+            self._record_duration_map[target_file] = dur
+
             entry, col = self._format_record_item(
-                fname, env_tag, dur, is_recovered=(st_prefix != ""), status_prefix=st_prefix, prov_status=prov_status
+                fname,
+                env_tag,
+                dur,
+                is_recovered=(st_prefix != ""),
+                status_prefix=st_prefix,
+                prov_status=prov_status,
+                is_legacy_wav=(not is_mesaenc_file),
             )
             self.listbox.insert(0, entry)
             self.listbox.itemconfig(0, fg=col)
@@ -3534,7 +3830,8 @@ class MeSAPrototypeApp(ctk.CTk):
             if hasattr(self, "seek_slider"):
                 self.seek_slider.set(0.0)
             self.playback_offset_seconds = 0.0
-            self.set_status(f"録音完了: {fname} ({dur:.1f}秒 / WAV確定保存)", level="normal")
+            save_kind = "暗号化保存 (.mesaenc)" if is_mesaenc_file else "WAV確定保存"
+            self.set_status(f"録音完了: {fname} ({dur:.1f}秒 / {save_kind})", level="normal")
         else:
             self.set_status("録音完了 (ファイル保存処理終了)", level="normal")
         self._sync_mini_gui()
@@ -3655,21 +3952,43 @@ class MeSAPrototypeApp(ctk.CTk):
 
         # 録音一覧の即時更新（保存されたファイルを表示）
         if result and result.get("filename"):
-            dur_val = result.get("duration", 0.0)
-            m, s = divmod(int(round(dur_val)), 60)
             fname = result["filename"]
             target_file = result.get("filepath") or os.path.join(self.records_dir, fname)
             env_tag = self.detect_env_from_filename(target_file, records_dir=self.records_dir)
+            is_mesaenc_file = fname.lower().endswith(MESAENC_EXTENSION)
             prov_status = None
-            if hasattr(self, "validator") and self.validator and os.path.exists(target_file):
+            st_prefix = "[録音中断]" if is_mesaenc_file else "[要確認]"
+            if is_mesaenc_file:
+                dek_store = getattr(self, "dek_store", None)
+                if dek_store is not None and os.path.exists(target_file):
+                    info = inspect_mesaenc_file(target_file, dek_store)
+                    if info.duration_sec > 0:
+                        dur = info.duration_sec
+                    if info.header is not None:
+                        env_tag = info.header.env
+                    if info.status in (ContainerStatus.VALID_INTERRUPTED, ContainerStatus.VALID_COMPLETED):
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+                    elif info.status == ContainerStatus.INCOMPLETE_CRASH:
+                        st_prefix = "[復旧]"
+                        prov_status = ProvenanceStatus.VERIFIED_PROD if env_tag == "PROD" else ProvenanceStatus.VERIFIED_TEST
+            elif hasattr(self, "validator") and self.validator and os.path.exists(target_file):
                 try:
                     with open(target_file, "rb") as rf:
                         raw_bytes = rf.read()
                     prov_status, _ = self.validator.validate_in_memory(raw_bytes, filename=fname, is_external=False)
                 except Exception:
                     prov_status = None
+            if not hasattr(self, "_record_duration_map"):
+                self._record_duration_map = {}
+            self._record_duration_map[target_file] = dur
             entry, col = self._format_record_item(
-                fname, env_tag, dur, is_recovered=True, status_prefix="[要確認]", prov_status=prov_status
+                fname,
+                env_tag,
+                dur,
+                is_recovered=True,
+                status_prefix=st_prefix,
+                prov_status=prov_status,
+                is_legacy_wav=(not is_mesaenc_file),
             )
             self.listbox.insert(0, entry)
             self.listbox.itemconfig(0, fg=col)
@@ -3890,75 +4209,193 @@ class MeSAPrototypeApp(ctk.CTk):
 
         self._schedule_playback_poll()
 
-    def _on_play_selected(self):
-        if not self.selected_record:
-            return
-
-        full_path = self._extract_filepath_from_entry(self.selected_record)
-        fname = os.path.basename(full_path)
-
-        if os.path.exists(full_path):
+    def _clear_playback_buffer(self) -> None:
+        """再生を確実に停止したうえで、オンメモリ平文 PCM バッファをベストエフォートで 0 埋め解放する。"""
+        if getattr(self, "playback_after_id", None):
             try:
-                with wave.open(full_path, "rb") as wf:
-                    sr = wf.getframerate()
-                    ch = wf.getnchannels()
-                    total_frames = wf.getnframes()
-                    frames = wf.readframes(total_frames)
-                    audio_data = np.frombuffer(frames, dtype=np.int16)
-                    if ch > 1:
-                        audio_data = audio_data.reshape(-1, ch)
+                self.after_cancel(self.playback_after_id)
+            except Exception:
+                pass
+            self.playback_after_id = None
 
-                self.playback_audio_data = audio_data
-                self.playback_samplerate = sr
-                self.playback_channels = ch
-                num_samples = len(audio_data)
-                self.playback_duration = num_samples / float(sr) if sr > 0 else 0.0
+        if getattr(self, "is_playing", False):
+            self.is_playing = False
+            try:
+                sd.stop()
+            except Exception:
+                pass
 
-                # 端まで達している場合は先頭から再生
-                curr_ratio = self.seek_slider.get() if hasattr(self, "seek_slider") else 0.0
-                if curr_ratio >= 0.99:
-                    curr_ratio = 0.0
-                    if hasattr(self, "seek_slider"):
-                        self.seek_slider.set(0.0)
+        # NumPy 配列をインプレースで 0 埋めしてから参照を切り離す（必ず sd.stop() の後に実行）
+        arr = getattr(self, "playback_audio_data", None)
+        if isinstance(arr, np.ndarray) and arr.flags.writeable:
+            try:
+                arr.fill(0)
+            except Exception:
+                pass
+        self.playback_audio_data = None
+        buf = getattr(self, "_playback_pcm_buffer", None)
+        if isinstance(buf, bytearray):
+            secure_zero_bytearray(buf)
+        self._playback_pcm_buffer = None
+        self._playback_filepath = None
 
-                offset_sec = curr_ratio * self.playback_duration
-                start_frame = int(curr_ratio * num_samples)
-                to_play = audio_data[start_frame:]
+    def _load_audio_into_playback_buffer(self, full_path: str) -> bool:
+        """音声ファイル (`.mesaenc` オンメモリ復号 または旧 `.wav`) を再生用メモリバッファへ読み込む。"""
+        self._clear_playback_buffer()
 
-                sd.play(to_play, samplerate=sr)
-                self.playback_start_timestamp = time.time()
-                self.playback_offset_seconds = offset_sec
-                self.is_playing = True
+        if full_path.lower().endswith(MESAENC_EXTENSION):
+            dek_store = getattr(self, "dek_store", None)
+            if dek_store is None:
+                raise RuntimeError("復号鍵ストア (dek_store) が未初期化のため再生できません。")
+            dec = decrypt_and_verify_mesaenc_file(
+                full_path,
+                dek_store,
+                allow_incomplete_crash=True,
+            )
+            if dec.status not in (
+                ContainerStatus.VALID_COMPLETED,
+                ContainerStatus.VALID_INTERRUPTED,
+                ContainerStatus.INCOMPLETE_CRASH,
+            ) or dec.header is None or dec.pcm_data is None or len(dec.pcm_data) == 0:
+                dec.clear_pcm()
+                raise RuntimeError(dec.reason or f"暗号化音声の復号に失敗しました ({dec.status.value})")
 
-                self._set_button_enabled(self.btn_play_selected, False, "play_selected")
-                self._set_button_enabled(self.btn_stop_playback, True, "stop_playback")
-                if hasattr(self, "btn_delete_selected"):
-                    self._set_button_enabled(self.btn_delete_selected, False, "delete_selected")
-                if hasattr(self, "btn_send_selected"):
-                    self._set_button_enabled(self.btn_send_selected, False, "send_selected")
-                if hasattr(self, "btn_test_send_keep"):
-                    self._set_button_enabled(self.btn_test_send_keep, False, "test_send_keep")
-                if hasattr(self, "btn_send_external"):
-                    self._set_button_enabled(self.btn_send_external, False, "send_external")
-                ui_theme.apply_button_state(self.btn_start_record, False)
-                self.set_status(f"▶ 再生中: {fname} (スピーカー出力)", level="normal")
-
-                self._schedule_playback_poll()
-            except Exception as e:
-                safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
-                self.set_status(f"再生エラー: {safe_e}", level="error")
+            pcm_buf = dec.pcm_data
+            sr = dec.header.sample_rate
+            ch = dec.header.channels
         else:
+            with wave.open(full_path, "rb") as wf:
+                sr = wf.getframerate()
+                ch = wf.getnchannels()
+                total_frames = wf.getnframes()
+                pcm_buf = bytearray(wf.readframes(total_frames))
+
+        if sr <= 0 or len(pcm_buf) == 0:
+            secure_zero_bytearray(pcm_buf)
+            raise ValueError("音声データが空または不正です。")
+
+        # 独立した書込可能 NumPy 配列へコピーし、中間 bytearray は直ちにゼロ埋め解放する
+        # （BufferError 回避 ＋ 再生停止時の arr.fill(0) で全サンプルを安全にゼロ埋め可能）
+        audio_data = np.frombuffer(pcm_buf, dtype=np.int16).copy()
+        secure_zero_bytearray(pcm_buf)
+        if ch > 1:
+            audio_data = audio_data.reshape(-1, ch)
+
+        self._playback_pcm_buffer = None
+        self._playback_filepath = full_path
+        self.playback_audio_data = audio_data
+        self.playback_samplerate = sr
+        self.playback_channels = ch
+        self.playback_duration = len(audio_data) / float(sr)
+        return True
+
+    def play_from_seconds(
+        self,
+        start_seconds: float,
+        filepath: Optional[str] = None,
+    ) -> bool:
+        """指定秒数からオンメモリ音声を再生する（ステップ 2 タイムスタンプジャンプ再生共通 I/F）。"""
+        target_path = filepath
+        if not target_path:
+            if not self.selected_record:
+                return False
+            target_path = self._extract_filepath_from_entry(self.selected_record)
+
+        fname = os.path.basename(target_path) if target_path else ""
+        if not target_path or not os.path.exists(target_path):
             self.set_status(f"ファイル未検出: {fname}", level="error")
             self._show_error_dialog(
                 "音声ファイル未検出",
                 f"選択された音声ファイル '{fname}' が見つかりません。\n"
                 "外部エクスプローラー等で移動・リネーム・または削除された可能性があります。\n\n"
-                "録音一覧を最新の状態に更新します。"
+                "録音一覧を最新の状態に更新します。",
             )
             self.refresh_records_list()
+            return False
+
+        try:
+            same_loaded = (
+                self.playback_audio_data is not None
+                and self._playback_filepath is not None
+                and os.path.abspath(self._playback_filepath) == os.path.abspath(target_path)
+            )
+            if same_loaded:
+                if self.is_playing:
+                    if self.playback_after_id:
+                        try:
+                            self.after_cancel(self.playback_after_id)
+                        except Exception:
+                            pass
+                        self.playback_after_id = None
+                    try:
+                        sd.stop()
+                    except Exception:
+                        pass
+            else:
+                self._load_audio_into_playback_buffer(target_path)
+
+            assert self.playback_audio_data is not None
+            num_samples = len(self.playback_audio_data)
+            dur = self.playback_duration
+            clamped_sec = min(max(0.0, float(start_seconds)), dur)
+            ratio = (clamped_sec / dur) if dur > 0 else 0.0
+            start_frame = min(num_samples, max(0, int(clamped_sec * self.playback_samplerate)))
+            if start_frame >= num_samples and num_samples > 0:
+                start_frame = 0
+                clamped_sec = 0.0
+                ratio = 0.0
+
+            to_play = self.playback_audio_data[start_frame:]
+            sd.play(to_play, samplerate=self.playback_samplerate)
+            self.playback_start_timestamp = time.time()
+            self.playback_offset_seconds = clamped_sec
+            self.is_playing = True
+
+            if hasattr(self, "seek_slider"):
+                self.seek_slider.set(ratio)
+            if hasattr(self, "lbl_playback_time"):
+                self.lbl_playback_time.configure(
+                    text=f"{self._format_seconds(clamped_sec)} / {self._format_seconds(dur)}"
+                )
+
+            self._set_button_enabled(self.btn_play_selected, False, "play_selected")
+            self._set_button_enabled(self.btn_stop_playback, True, "stop_playback")
+            if hasattr(self, "btn_delete_selected"):
+                self._set_button_enabled(self.btn_delete_selected, False, "delete_selected")
+            if hasattr(self, "btn_send_selected"):
+                self._set_button_enabled(self.btn_send_selected, False, "send_selected")
+            if hasattr(self, "btn_test_send_keep"):
+                self._set_button_enabled(self.btn_test_send_keep, False, "test_send_keep")
+            if hasattr(self, "btn_send_external"):
+                self._set_button_enabled(self.btn_send_external, False, "send_external")
+            ui_theme.apply_button_state(self.btn_start_record, False)
+            self.set_status(f"▶ 再生中: {fname} (スピーカー出力)", level="normal")
+
+            self._schedule_playback_poll()
+            return True
+        except Exception as e:
+            self._clear_playback_buffer()
+            safe_e = PrivacySanitizingFilter.sanitize_text(str(e))
+            self.set_status(f"再生エラー: {safe_e}", level="error")
+            return False
+
+    def _on_play_selected(self):
+        if not self.selected_record:
             return
 
+        full_path = self._extract_filepath_from_entry(self.selected_record)
+        curr_ratio = self.seek_slider.get() if hasattr(self, "seek_slider") else 0.0
+        if curr_ratio >= 0.99:
+            curr_ratio = 0.0
+            if hasattr(self, "seek_slider"):
+                self.seek_slider.set(0.0)
+
+        dur = self.playback_duration if self.playback_duration > 0 else self._get_audio_duration_seconds(full_path)
+        offset_sec = curr_ratio * dur if dur > 0 else 0.0
+        self.play_from_seconds(offset_sec, filepath=full_path)
+
     def _on_stop_playback(self, auto_finished: bool = False):
+        # 必ず sd.stop() で再生を完全に止めてからオンメモリ PCM バッファを 0 埋め解放する
         self.is_playing = False
         if self.playback_after_id:
             try:
@@ -3971,6 +4408,8 @@ class MeSAPrototypeApp(ctk.CTk):
             sd.stop()
         except Exception:
             pass
+
+        self._clear_playback_buffer()
 
         self.playback_offset_seconds = 0.0
         if hasattr(self, "seek_slider"):
@@ -4032,19 +4471,12 @@ class MeSAPrototypeApp(ctk.CTk):
             self.set_status("削除をキャンセルしました", level="normal")
             return
 
-        del_success = False
-        if os.path.exists(target_path):
-            try:
-                del_success = _remove_file_with_retry(target_path)
-                if del_success:
-                    meta_path = os.path.splitext(target_path)[0] + ".meta"
-                    if os.path.exists(meta_path):
-                        _remove_file_with_retry(meta_path)
-            except Exception as e:
-                del_success = False
-                self.logger.warning(f"録音ファイル手動削除失敗: {get_safe_error_summary(e)} ｜ 音声種別=MESA_RECORDING")
-        else:
-            del_success = True
+        # 環境タグはファイル削除前に確定しておく（削除後はヘッダ読取不可のため）
+        env_tag = self.detect_env_from_filename(target_path, records_dir=self.records_dir)
+        outcome = self._delete_recording_file(target_path)
+        del_success = outcome.file_deleted
+        if not del_success and outcome.error:
+            self.logger.warning(f"録音ファイル手動削除失敗: {PrivacySanitizingFilter.sanitize_text(outcome.error)} ｜ 音声種別=MESA_RECORDING")
 
         if del_success:
             self.listbox.delete(target_idx)
@@ -4053,14 +4485,15 @@ class MeSAPrototypeApp(ctk.CTk):
             if hasattr(self, "_record_map"):
                 self._record_map.pop(target_item, None)
                 self._record_map.pop(os.path.basename(target_path), None)
+            if hasattr(self, "_record_duration_map"):
+                self._record_duration_map.pop(target_path, None)
 
             if hasattr(self, "seek_slider"):
                 self.seek_slider.set(0.0)
             if hasattr(self, "lbl_playback_time"):
                 self.lbl_playback_time.configure(text="00:00 / 00:00")
             self.playback_duration = 0.0
-            self.playback_audio_data = None
-            env_tag = self.detect_env_from_filename(target_path, records_dir=self.records_dir)
+            self._clear_playback_buffer()
             if env_tag == "PROD":
                 self._last_prod_count = max(0, getattr(self, "_last_prod_count", 0) - 1)
             elif env_tag == "TEST":
@@ -4188,7 +4621,73 @@ class MeSAPrototypeApp(ctk.CTk):
             )
             return
 
-        # 録音状態・復旧状態の判定と確認モーダル
+        # 録音状態・復旧状態の判定と確認モーダル（.mesaenc とレガシー .wav を厳密分岐）
+        if target_path.lower().endswith(MESAENC_EXTENSION):
+            dek_store = getattr(self, "dek_store", None)
+            if dek_store is not None:
+                info = inspect_mesaenc_file(target_path, dek_store)
+                if info.status == ContainerStatus.INCOMPLETE_CRASH and info.header is not None:
+                    # 末尾に未完了書きかけバイトが残っていれば送信前に安全切り詰め
+                    if info.truncated_tail_bytes > 0:
+                        info = recover_crashed_mesaenc_file(target_path, dek_store)
+                    rec_env = info.header.env
+                    if rec_env == "PROD" and self.current_env != "PRODUCTION":
+                        self.logger.warning("[監査ログ] 送信拒否 (環境不一致): RECOVERED_PROD(.mesaenc)音声をTEST環境へ送信することは禁止されています")
+                        ctk_messagebox.show_error(
+                            "送信不可 (環境不一致)",
+                            "この音声は【本番環境】で録音された復旧音声です。\n\n"
+                            "テスト環境への送信は固く禁止されています。本番環境プロファイルに切り替えてから送信してください。\n\n"
+                            "※元音声ファイルは保護されています。",
+                            parent=self,
+                        )
+                        return
+                    if rec_env == "TEST" and self.current_env == "PRODUCTION":
+                        self.logger.warning("[監査ログ] 送信拒否 (環境不一致): RECOVERED_TEST(.mesaenc)音声を本番環境へ送信することは禁止されています")
+                        ctk_messagebox.show_error(
+                            "送信不可 (環境不一致)",
+                            "この音声は【テスト環境】で録音された復旧音声です。\n\n"
+                            "本番環境へのテスト音声の送信は禁止されています。テスト環境プロファイルに切り替えてから送信してください。\n\n"
+                            "※元音声ファイルは保護されています。",
+                            parent=self,
+                        )
+                        return
+
+                    env_jp = "本番環境" if rec_env == "PROD" else "テスト環境"
+                    confirmed = ctk_messagebox.ask_yes_no(
+                        title="復旧音声の送信確認",
+                        message=(
+                            f"この音声は、アプリの異常終了後に復旧された暗号化音声です（録音時環境: {env_jp}）。\n\n"
+                            "【注意事項】\n"
+                            "・録音が途中で終了しており、末尾の最大約3秒が欠損している可能性があります。\n"
+                            f"・録音時の環境と現在の送信先環境（{env_jp}）は一致しています。\n\n"
+                            "音声内容を確認し、問題ないと判断した場合のみ送信してください。\n\n"
+                            "送信を続行しますか？"
+                        ),
+                        parent=self,
+                        yes_text="送信を続行",
+                        no_text="キャンセル",
+                    )
+                    if not confirmed:
+                        self.set_status("送信を中断しました（復旧音声送信のキャンセル）", level="normal")
+                        return
+                elif info.status == ContainerStatus.VALID_INTERRUPTED:
+                    confirmed = ctk_messagebox.ask_yes_no(
+                        title="録音中断音声の送信確認",
+                        message=(
+                            "この音声は、録音中にマイク切断・入力異常等で中断された音声です。\n\n"
+                            "録音内容や音声の状態を確認したうえで、AIへ送信するか判断してください。\n\n"
+                            "送信を続行しますか？"
+                        ),
+                        parent=self,
+                        yes_text="送信を続行",
+                        no_text="キャンセル",
+                    )
+                    if not confirmed:
+                        self.set_status("送信を中断しました（録音中断音声確認のキャンセル）", level="normal")
+                        return
+            self._start_transmission_thread(target_path=target_path, send_mode=send_mode, is_external=False)
+            return
+
         key_info = self._get_active_key_info() if hasattr(self, "_get_active_key_info") else None
         lifecycle_st = self.get_recording_lifecycle_status(target_path, key_info=key_info)
         mesa_info = self.get_verified_mesa_chunk_info(target_path, key_info=key_info)
@@ -4800,15 +5299,8 @@ class MeSAPrototypeApp(ctk.CTk):
             if not os.path.exists(wav_filepath):
                 return ""
 
-            # wave モジュールで再生秒数を算出
-            duration_secs = 0
-            try:
-                with wave.open(wav_filepath, "rb") as wf:
-                    frames = wf.getnframes()
-                    rate = wf.getframerate()
-                    duration_secs = int(round(frames / float(rate))) if rate > 0 else 0
-            except Exception:
-                pass
+            # .mesaenc / WAV の再生秒数を算出
+            duration_secs = int(round(self._get_audio_duration_seconds(wav_filepath)))
 
             fname = os.path.basename(wav_filepath)
             start_dt = None
@@ -5876,10 +6368,19 @@ class MeSAPrototypeApp(ctk.CTk):
             is_mock = result.get("is_mock", False)
             mode_tag = "[オフライン]" if is_mock else "[実API]"
 
-            # Step 4: 送信環境・モード・経路のホワイトリスト検証 (明示的許可判定)
+            # Step 4: 保持ポリシー＆ホワイトリスト検証 (明示的許可判定)
             deletion_permitted = False
             try:
-                deletion_permitted = is_audio_deletion_permitted(env, mode, ext)
+                policy = getattr(self, "retention_policy", None)
+                if policy is not None:
+                    decision = policy.should_delete_after_soap(
+                        env=env,
+                        send_mode=mode,
+                        is_external=ext,
+                    )
+                    deletion_permitted = bool(decision.should_delete)
+                else:
+                    deletion_permitted = is_audio_deletion_permitted(env, mode, ext)
             except Exception:
                 deletion_permitted = False
 
@@ -5904,20 +6405,11 @@ class MeSAPrototypeApp(ctk.CTk):
                         level="success"
                     )
             else:
-                # Step 5: ホワイトリスト許可時のみ元音声ファイルの削除を実行
-                del_success = False
-                if path and os.path.exists(path):
-                    try:
-                        del_success = _remove_file_with_retry(path)
-                        if del_success:
-                            meta_p = os.path.splitext(path)[0] + ".meta"
-                            if os.path.exists(meta_p):
-                                _remove_file_with_retry(meta_p)
-                    except Exception as e:
-                        del_success = False
-                        self.logger.warning(f"音声ファイルの自動削除に失敗: {get_safe_error_summary(e)}")
-                else:
-                    del_success = True
+                # Step 5: ホワイトリスト許可時のみ元音声ファイル＋DEK（または旧 .meta）を一体削除
+                outcome = self._delete_recording_file(path) if path else DeletionOutcome(file_deleted=True, dek_deleted=True)
+                del_success = outcome.file_deleted
+                if not del_success and outcome.error:
+                    self.logger.warning(f"音声ファイルの自動削除に失敗: {PrivacySanitizingFilter.sanitize_text(outcome.error)}")
 
                 if del_success:
                     del_status = "削除成功"
@@ -6080,10 +6572,7 @@ class MeSAPrototypeApp(ctk.CTk):
         self._is_closing = True
 
         try:
-            if hasattr(self, "playback_after_id") and self.playback_after_id:
-                self.after_cancel(self.playback_after_id)
-                self.playback_after_id = None
-            sd.stop()
+            self._clear_playback_buffer()
         except Exception:
             pass
 
@@ -6265,14 +6754,13 @@ class MeSAPrototypeApp(ctk.CTk):
             purged = 0
             failed = 0
             failed_names = []
+            self._clear_playback_buffer()
             for p in prod_recordings:
                 try:
                     if os.path.exists(p):
-                        if _remove_file_with_retry(p):
+                        outcome = self._delete_recording_file(p)
+                        if outcome.file_deleted:
                             purged += 1
-                            meta_p = os.path.splitext(p)[0] + ".meta"
-                            if os.path.exists(meta_p):
-                                _remove_file_with_retry(meta_p)
                         else:
                             failed += 1
                             failed_names.append(os.path.basename(p))
@@ -6422,6 +6910,7 @@ class MeSAPrototypeApp(ctk.CTk):
         failed_count = exit_failed + len(rem)
         self.logger.info(f"終了時PROD音声パージ: 成功={exit_purged}件, 失敗={failed_count}件")
 
+        self._clear_playback_buffer()
         self.destroy()
 
 
