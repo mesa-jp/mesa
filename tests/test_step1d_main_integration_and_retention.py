@@ -125,7 +125,22 @@ class TestAudioRetentionPolicyUnit(unittest.TestCase):
             self.assertTrue(os.path.exists(p_locked))
             self.assertIsNotNone(store.get_key(rid_locked))
 
-            # 3. 旧 .wav + .meta -> 両方削除、DEK ストアには一切触れない
+            # 3. ヘッダ破損 / 0バイトの壊れた .mesaenc でも削除がブロックされず消去できること
+            p_corrupt = os.path.join(tmpdir, "20261229_100150-20261229_100152_PROD_deadbeef.mesaenc")
+            Path(p_corrupt).write_bytes(b"BROKEN_NOT_MSEN")
+            out_corrupt = delete_recording_with_dek(p_corrupt, store)
+            self.assertTrue(out_corrupt.file_deleted)
+            self.assertTrue(out_corrupt.dek_deleted)
+            self.assertIsNone(out_corrupt.rec_id)
+            self.assertFalse(os.path.exists(p_corrupt))
+
+            p_zero = os.path.join(tmpdir, "20261229_100155-20261229_100156_PROD_00000000.mesaenc")
+            Path(p_zero).write_bytes(b"")
+            out_zero = delete_recording_with_dek(p_zero, store)
+            self.assertTrue(out_zero.file_deleted)
+            self.assertFalse(os.path.exists(p_zero))
+
+            # 4. 旧 .wav + .meta -> 両方削除、DEK ストアには一切触れない
             wav_p = os.path.join(tmpdir, "20261229_100200-20261229_100202_TEST_33333333.wav")
             meta_p = os.path.splitext(wav_p)[0] + ".meta"
             Path(wav_p).write_bytes(b"RIFFdummy")
