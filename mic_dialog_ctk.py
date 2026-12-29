@@ -34,6 +34,7 @@ import sounddevice as sd
 from config_manager import ConfigManager
 from audio_recorder import AudioRecorder, DeviceUnavailableError
 from app_paths import get_app_temp_dir, get_app_icon_path
+from encrypted_audio_container import secure_zero_bytearray
 from typing import Optional, Set, Tuple, List
 from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
 import ui_theme
@@ -105,11 +106,20 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.initial_saved_mic = self.saved_mic
         self.initial_saved_api = self.saved_api
 
-        # テスト用リソース
+        # テスト用リソース（新規テスト録音は完全オンメモリ・一時ファイル生成ゼロ）
         self.temp_dir = str(get_app_temp_dir())
         os.makedirs(self.temp_dir, exist_ok=True)
         self.test_audio_path = None
-        self.test_recorder = AudioRecorder(output_dir=self.temp_dir, sample_rate=16000, channels=1)
+        self._test_pcm_buffer = None
+        self._test_sample_rate = 16000
+        self._test_channels = 1
+        self.test_recorder = AudioRecorder(
+            output_dir=None,
+            sample_rate=16000,
+            channels=1,
+            in_memory=True,
+            max_in_memory_bytes=16000 * 2 * 10,  # 5秒テスト用（最大10秒相当 320KB 上限）
+        )
 
         # 状態管理
         self.is_test_recording = False
@@ -944,8 +954,36 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.test_volume_bar.set(scaled_vol)
         self._schedule_vu_tick()
 
+    def _clear_test_audio_buffer(self):
+        """オンメモリ 5 秒テスト音声バッファをベストエフォートでゼロ埋め解放する。"""
+        buf = getattr(self, "_test_pcm_buffer", None)
+        if isinstance(buf, bytearray):
+            secure_zero_bytearray(buf)
+        self._test_pcm_buffer = None
+
+    def _has_test_audio(self) -> bool:
+        buf = getattr(self, "_test_pcm_buffer", None)
+        if isinstance(buf, bytearray) and len(buf) > 0:
+            return True
+        path = getattr(self, "test_audio_path", None)
+        return bool(path and os.path.exists(path))
+
+    def _store_test_recording_result(self, res) -> bool:
+        """オンメモリ録音結果を取り込み、再生・確認ボタンを有効化する。"""
+        if not isinstance(res, dict):
+            return False
+        pcm_buf = res.get("pcm_buffer")
+        if isinstance(pcm_buf, bytearray) and len(pcm_buf) > 0:
+            self._clear_test_audio_buffer()
+            self._test_pcm_buffer = pcm_buf
+            self._test_sample_rate = int(res.get("sample_rate") or 16000)
+            self._test_channels = int(res.get("channels") or 1)
+            self.test_audio_path = None
+            return True
+        return False
+
     def _finish_mic_test(self):
-        """5秒テスト録音の完了処理"""
+        """5秒テスト録音の完了処理（完全オンメモリ・一時ファイル作成なし）"""
         self.is_test_recording = False
         if self.vu_after_id:
             try:
@@ -964,27 +1002,43 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.btn_start_test.configure(state="normal", text="● 5秒テスト録音開始")
         self.btn_stop_test.configure(state="disabled")
 
-        if res and res.get("filepath") and os.path.exists(res.get("filepath")):
-            try:
-                if self.test_audio_path and os.path.exists(self.test_audio_path):
-                    try:
-                        os.remove(self.test_audio_path)
-                    except Exception:
-                        pass
-                self.test_audio_path = os.path.join(self.temp_dir, f"test_temp_mic_{uuid.uuid4().hex[:8]}.wav")
-                os.replace(res.get("filepath"), self.test_audio_path)
-            except Exception:
-                self.test_audio_path = res.get("filepath")
-
+        if self._store_test_recording_result(res):
             self.btn_play_test.configure(state="normal")
             self.btn_mark_verified.configure(state="normal")
             self.btn_mark_failed.configure(state="normal")
             # メッセージボックスは出さず、ボタン有効化でユーザーに通知
 
     def play_test_audio(self):
-        """テスト音声を再生"""
+        """テスト音声をオンメモリで再生"""
+        pcm_buf = getattr(self, "_test_pcm_buffer", None)
+        if isinstance(pcm_buf, bytearray) and len(pcm_buf) > 0:
+            try:
+                sr = int(getattr(self, "_test_sample_rate", 16000) or 16000)
+                ch = int(getattr(self, "_test_channels", 1) or 1)
+                audio_data = np.frombuffer(pcm_buf, dtype=np.int16).copy()
+                if ch > 1:
+                    audio_data = audio_data.reshape(-1, ch)
+                if sr <= 0 or len(audio_data) == 0:
+                    raise ValueError("テスト音声データが不正または空です。")
+
+                self.is_playing = True
+                sd.play(audio_data, samplerate=sr)
+
+                self.btn_play_test.configure(state="disabled")
+                self.btn_stop_test.configure(state="normal")
+
+                duration_ms = int(len(audio_data) / sr * 1000) + 150
+                self.playback_after_id = self.after(duration_ms, self._on_playback_finished)
+                return
+            except Exception as e:
+                self.logger.warning(f"Test audio playback failed: {get_safe_error_summary(e)}")
+                safe_err = PrivacySanitizingFilter.sanitize_text(str(e))
+                messagebox.showerror("再生エラー", f"テスト音声の再生に失敗しました:\n{safe_err}", parent=self)
+                self._on_playback_finished()
+                return
+
         if not self.test_audio_path or not os.path.exists(self.test_audio_path):
-            messagebox.showwarning("再生エラー", "テスト音声ファイルが見つかりません。\n再度テスト録音を行ってください。", parent=self)
+            messagebox.showwarning("再生エラー", "テスト音声データが見つかりません。\n再度テスト録音を行ってください。", parent=self)
             return
 
         try:
@@ -1018,7 +1072,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.is_playing = False
         if not self._is_alive():
             return
-        has_audio = bool(self.test_audio_path and os.path.exists(self.test_audio_path))
+        has_audio = self._has_test_audio()
         self.btn_play_test.configure(state="normal" if has_audio else "disabled")
         self.btn_stop_test.configure(state="disabled")
 
@@ -1049,19 +1103,8 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
             self.btn_stop_test.configure(state="disabled")
             self.test_volume_bar.set(0.0)
 
-            # 途中停止（3秒等）でも音声データがあれば再生可能にする
-            if res and res.get("filepath") and os.path.exists(res.get("filepath")):
-                try:
-                    if self.test_audio_path and os.path.exists(self.test_audio_path):
-                        try:
-                            os.remove(self.test_audio_path)
-                        except Exception:
-                            pass
-                    self.test_audio_path = os.path.join(self.temp_dir, f"test_temp_mic_{uuid.uuid4().hex[:8]}.wav")
-                    os.replace(res.get("filepath"), self.test_audio_path)
-                except Exception:
-                    self.test_audio_path = res.get("filepath")
-
+            # 途中停止（3秒等）でも音声データがあればオンメモリ再生可能にする
+            if self._store_test_recording_result(res):
                 self.btn_play_test.configure(state="normal")
                 self.btn_mark_verified.configure(state="normal")
                 self.btn_mark_failed.configure(state="normal")
@@ -1078,7 +1121,7 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
                 sd.stop()
             except Exception:
                 pass
-            has_audio = bool(self.test_audio_path and os.path.exists(self.test_audio_path))
+            has_audio = self._has_test_audio()
             self.btn_play_test.configure(state="normal" if has_audio else "disabled")
             self.btn_stop_test.configure(state="disabled")
 
@@ -1282,8 +1325,13 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         except Exception:
             pass
 
+        self._clear_test_audio_buffer()
         self._cleanup_temp_files()
         self.destroy()
+
+    def destroy(self):
+        self._clear_test_audio_buffer()
+        super().destroy()
 
     def save_and_close(self):
         if not self._save_mic_settings_to_storage():
@@ -1310,7 +1358,8 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self._finalize_and_close()
 
     def _cleanup_temp_files(self):
-        """一時録音ファイルの安全かつ確実な削除"""
+        """オンメモリテスト音声バッファのゼロ埋め解放および旧版残留一時ファイルの安全削除"""
+        self._clear_test_audio_buffer()
         try:
             if self.test_audio_path and os.path.exists(self.test_audio_path):
                 try:

@@ -525,6 +525,28 @@ class EncryptedAudioWriter:
             if self._closed:
                 self._cleanup_sensitive_memory()
 
+    def close_without_final(self) -> None:
+        """書き込み障害時などに終端フレーム (is_final=1) を偽装せず安全にクローズする。
+
+        既にフラッシュ済みの認証済みフレームと DEK は保全し、メモリ上の平文・DEK コピーのみ解放する。
+        """
+        if self._closed or self._aborted:
+            return
+        self._closed = True
+        try:
+            if self._fh is not None:
+                try:
+                    self._fh.flush()
+                except Exception:
+                    pass
+                try:
+                    self._fh.close()
+                except Exception:
+                    pass
+                self._fh = None
+        finally:
+            self._cleanup_sensitive_memory()
+
     def abort(self) -> None:
         """録音を中止し、書きかけファイルと発行済み DEK を即座に破棄する。"""
         if self._aborted:

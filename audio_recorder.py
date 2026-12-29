@@ -1,28 +1,52 @@
 """
 MeSA AudioRecorder モジュール (完全寛容型ライセンス版 / Python 3.14)
-sounddevice + NumPy 2.5.4 + SafeWaveWriter (標準ライブラリ) による安全な録音モジュール
+sounddevice + NumPy 2.5.4 による安全な録音モジュール
 
 【特徴】
-1. LGPL 排除：soundfile / libsndfile を完全排除し、SafeWaveWriter を採用。
-2. 非ブロッキング VU キュー：PortAudio コールバック内で drop-oldest パターン (maxsize=1) を適用。
-3. 高信頼スレッド設計：録音入力スレッドとディスク書き出しスレッドの安全な分離と確実な停止。
-4. 省電力抑止：録音中は Windows のスリープ（クラムシェル含む）を抑止。
+1. オンザフライ暗号化録音 (`.mesaenc` Format v1):
+   - `key_store` (`RecordingKeyStore`) 指定時は、専用ライタースレッド内で `EncryptedAudioWriter` を用い
+     約 3 秒チャンクごとに AES-256-GCM 暗号化・追記・`flush` を行う（平文 `.wav` および `.meta` を一切生成しない）。
+   - PortAudio リアルタイムコールバック内では暗号化・ファイル I/O を一切行わず、非ブロッキングキュー経由で
+     音飛びを防止する。
+2. 完全オンメモリ録音 (`in_memory=True`):
+   - マイク設定ダイアログの 5 秒テスト録音向けに、ディスク・資格情報マネージャーに一切書き込まず
+     上限付き `bytearray` へ直接収録し、キャンセル・終了時にゼロ埋め解放する。
+3. LGPL 排除・省電力抑止:
+   - soundfile / libsndfile を完全排除。録音中は Windows のスリープ（クラムシェル含む）を抑止。
 """
 
-import queue
-import threading
-import uuid
-import datetime
-import os
-import time
-import sys
-import json
-import hmac
-import hashlib
-import numpy as np
+from __future__ import annotations
+
 import atexit
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import queue
+import sys
+import threading
+import time
+import uuid
+from typing import Optional
+
+import numpy as np
 import sounddevice as sd
-from safe_wave_writer import SafeWaveWriter, RecordingStatus
+
+from encrypted_audio_container import (
+    DEFAULT_CHUNK_SECONDS,
+    EncryptedAudioWriter,
+    MESAENC_EXTENSION,
+    secure_zero_bytearray,
+)
+from recording_key_store import (
+    RecordingKeyStore,
+    generate_rec_id_hex,
+)
+from safe_wave_writer import RecordingStatus, SafeWaveWriter
+
+# オンメモリ録音（5 秒マイクテスト等）の安全上限: 16kHz 16-bit mono 15 秒相当 (480 KB)
+DEFAULT_MAX_IN_MEMORY_PCM_BYTES = 16000 * 2 * 15
 
 # Windows sleep prevention flags
 ES_CONTINUOUS = 0x80000000
@@ -67,6 +91,7 @@ def _remove_file_with_retry(filepath: str | None, max_attempts: int = 5) -> bool
                 time.sleep(0.03 + 0.02 * attempt)
     return False
 
+
 # プロセス終了時の確実な省電力状態復帰（フェイルセーフ）
 if sys.platform == "win32":
     atexit.register(_prevent_sleep, False)
@@ -78,18 +103,42 @@ class DeviceUnavailableError(RuntimeError):
 
 
 class AudioRecorder:
-    def __init__(self, output_dir, sample_rate=16000, channels=1):
+    def __init__(
+        self,
+        output_dir: Optional[str],
+        sample_rate: int = 16000,
+        channels: int = 1,
+        *,
+        key_store: Optional[RecordingKeyStore] = None,
+        chunk_seconds: float = DEFAULT_CHUNK_SECONDS,
+        in_memory: bool = False,
+        max_in_memory_bytes: int = DEFAULT_MAX_IN_MEMORY_PCM_BYTES,
+    ):
+        if in_memory and key_store is not None:
+            raise ValueError("in_memory=True と key_store は同時に指定できません。")
+        if not in_memory and not output_dir:
+            raise ValueError("ファイル録音モードでは output_dir の指定が必要です。")
+
         self.output_dir = output_dir
         self.sample_rate = sample_rate
         self.channels = channels
+        self.key_store = key_store
+        self.chunk_seconds = chunk_seconds
+        self.in_memory = bool(in_memory)
+        self.max_in_memory_bytes = int(max_in_memory_bytes)
+
         self.is_recording = False
-        self.q = queue.Queue()
-        self.vu_queue = queue.Queue(maxsize=1)
+        self.q: queue.Queue = queue.Queue()
+        self.vu_queue: queue.Queue = queue.Queue(maxsize=1)
 
         self.start_time = None
         self.end_time = None
         self.filename = None
         self.filepath = None
+        self.meta_filepath = None
+        self.rec_id: Optional[str] = None
+        self.active_rec_id: Optional[str] = None
+        self._in_memory_pcm: Optional[bytearray] = None
 
         self._stream = None
         self._writer_thread = None
@@ -108,8 +157,13 @@ class AudioRecorder:
         self._is_cancelled = False
         self._stopping = False
 
-        if not os.path.exists(self.output_dir):
+        if not self.in_memory and self.output_dir and not os.path.exists(self.output_dir):
             os.makedirs(self.output_dir, exist_ok=True)
+
+    @property
+    def uses_encrypted_container(self) -> bool:
+        """オンザフライ `.mesaenc` 暗号化録音モードか否か。"""
+        return (not self.in_memory) and (self.key_store is not None)
 
     def __del__(self):
         try:
@@ -119,7 +173,11 @@ class AudioRecorder:
             pass
 
     def _callback(self, indata, frames, time_info, status):
-        """PortAudio の高優先度リアルタイムスレッドから呼び出されるコールバック"""
+        """PortAudio の高優先度リアルタイムスレッドから呼び出されるコールバック。
+
+        ここでは暗号化・ファイル I/O を一切行わず、コピー済み PCM をキューへ投入し
+        VU メーター値を非ブロッキング更新するのみに留める（音飛び防止）。
+        """
         self.last_callback_time = time.time()
         self.callback_count += 1
         self.total_frames += frames
@@ -158,8 +216,103 @@ class AudioRecorder:
             except Exception:
                 pass
 
+    def _in_memory_writing_thread(self):
+        """Queue から PCM データを取得し、上限付き `bytearray` へオンメモリ蓄積する Worker スレッド。"""
+        pcm_buf = bytearray()
+        self._in_memory_pcm = pcm_buf
+        if self._writer_init_event:
+            self._writer_init_event.set()
+
+        try:
+            while self.is_recording or not self.q.empty():
+                try:
+                    data = self.q.get(timeout=0.1)
+                    if data is None:
+                        break
+                    raw = data.tobytes()
+                    remaining = self.max_in_memory_bytes - len(pcm_buf)
+                    if remaining > 0:
+                        if len(raw) <= remaining:
+                            pcm_buf.extend(raw)
+                        else:
+                            # サンプル境界に合わせて上限まで格納
+                            block_align = self.channels * 2
+                            aligned = (remaining // block_align) * block_align
+                            if aligned > 0:
+                                pcm_buf.extend(raw[:aligned])
+                except queue.Empty:
+                    continue
+                except Exception as e:
+                    self.write_error = e
+                    break
+        finally:
+            if self._is_cancelled or self.write_error is not None:
+                secure_zero_bytearray(pcm_buf)
+                self._in_memory_pcm = None
+
+    def _encrypted_file_writing_thread(self, filepath: str, rec_id: str):
+        """Queue から PCM データを取得し、別スレッドで約 3 秒チャンク AES-256-GCM 暗号化追記する Worker スレッド。"""
+        writer: Optional[EncryptedAudioWriter] = None
+        try:
+            assert self.key_store is not None
+            writer = EncryptedAudioWriter(
+                filepath,
+                env=self.env,
+                key_store=self.key_store,
+                sample_rate=self.sample_rate,
+                channels=self.channels,
+                chunk_seconds=self.chunk_seconds,
+                rec_id=rec_id,
+            )
+            if self._writer_init_event:
+                self._writer_init_event.set()
+        except Exception as e:
+            self.write_error = e
+            if self._writer_init_event:
+                self._writer_init_event.set()
+            return
+
+        try:
+            while self.is_recording or not self.q.empty():
+                try:
+                    data = self.q.get(timeout=0.1)
+                    if data is None:
+                        break
+                    writer.write_pcm(data.tobytes())
+                except queue.Empty:
+                    continue
+                except Exception as e:
+                    self.write_error = e
+                    break
+        finally:
+            try:
+                if writer is not None:
+                    if getattr(self, "_is_cancelled", False):
+                        writer.abort()
+                    elif self.write_error is not None:
+                        # 書き込みエラー時は is_final=1 を偽装せず安全にクローズする。
+                        # 1 フレームも書けていなければ空ヘッダと DEK を即破棄し、
+                        # 既にフラッシュ済みフレームがあればクラッシュ復旧対象 (INCOMPLETE_CRASH) として保全する。
+                        if writer.frame_count == 0:
+                            writer.abort()
+                        else:
+                            writer.close_without_final()
+                    else:
+                        target_status = getattr(self, "_target_status", RecordingStatus.UNKNOWN)
+                        # .mesaenc の終端フラグは COMPLETED (正常終了) または INTERRUPTED (異常停止) の 2 値。
+                        # 明示的な COMPLETED 以外（INTERRUPTED / UNKNOWN）は安全側で INTERRUPTED とする。
+                        enc_status = (
+                            RecordingStatus.COMPLETED
+                            if target_status == RecordingStatus.COMPLETED
+                            else RecordingStatus.INTERRUPTED
+                        )
+                        writer.close(rec_status=enc_status)
+            except Exception as e:
+                if not self.write_error:
+                    self.write_error = e
+
     def _file_writing_thread(self, filepath):
-        """Queue から PCM データを取得し SafeWaveWriter でファイルへ書き出す Worker スレッド"""
+        """[レガシー互換] Queue から PCM データを取得し SafeWaveWriter でファイルへ書き出す Worker スレッド"""
         writer = None
         try:
             writer = SafeWaveWriter(
@@ -182,7 +335,6 @@ class AudioRecorder:
                     data = self.q.get(timeout=0.1)
                     if data is None:
                         break
-                    # data is np.int16 array -> tobytes()
                     writer.write_frames(data.tobytes())
                 except queue.Empty:
                     continue
@@ -277,9 +429,7 @@ class AudioRecorder:
         self.start_time = datetime.datetime.now()
         env_tag = "PROD" if self.env == "PRODUCTION" else "TEST"
         unique_id = uuid.uuid4().hex[:8]
-        temp_filename = f"temp_recording_{env_tag}_{unique_id}.wav"
-        self.filepath = os.path.join(self.output_dir, temp_filename)
-        self.meta_filepath = os.path.join(self.output_dir, f"temp_recording_{env_tag}_{unique_id}.meta")
+
         self.q = queue.Queue()
         self.vu_queue = queue.Queue(maxsize=1)
         self.callback_count = 0
@@ -292,34 +442,74 @@ class AudioRecorder:
         self._is_cancelled = False
         self._stopping = False
         self._writer_init_event = threading.Event()
-        self.is_recording = True
+        self.filename = None
+        self.end_time = None
 
-        # 1. ライタースレッドを初期化し、ファイル作成成功を待機
-        self._writer_thread = threading.Thread(
-            target=self._file_writing_thread, args=(self.filepath,), daemon=True
-        )
-        self._writer_thread.start()
+        if self._in_memory_pcm is not None:
+            secure_zero_bytearray(self._in_memory_pcm)
+            self._in_memory_pcm = None
 
+        if self.in_memory:
+            self.filepath = None
+            self.meta_filepath = None
+            self.rec_id = None
+            self.active_rec_id = None
+            self.is_recording = True
+            self._writer_thread = threading.Thread(
+                target=self._in_memory_writing_thread, daemon=True
+            )
+            self._writer_thread.start()
+        elif self.uses_encrypted_container:
+            assert self.output_dir is not None
+            self.rec_id = generate_rec_id_hex()
+            self.active_rec_id = self.rec_id
+            temp_filename = f"temp_recording_{env_tag}_{unique_id}{MESAENC_EXTENSION}"
+            self.filepath = os.path.join(self.output_dir, temp_filename)
+            self.meta_filepath = None  # .mesaenc はコンテナ自体が認証ヘッダを持つため .meta 不要
+            self.is_recording = True
+            self._writer_thread = threading.Thread(
+                target=self._encrypted_file_writing_thread,
+                args=(self.filepath, self.rec_id),
+                daemon=True,
+            )
+            self._writer_thread.start()
+        else:
+            assert self.output_dir is not None
+            self.rec_id = None
+            self.active_rec_id = None
+            temp_filename = f"temp_recording_{env_tag}_{unique_id}.wav"
+            self.filepath = os.path.join(self.output_dir, temp_filename)
+            self.meta_filepath = os.path.join(self.output_dir, f"temp_recording_{env_tag}_{unique_id}.meta")
+            self.is_recording = True
+            self._writer_thread = threading.Thread(
+                target=self._file_writing_thread, args=(self.filepath,), daemon=True
+            )
+            self._writer_thread.start()
+
+        # 1. ライタースレッドの初期化完了を待機
         if not self._writer_init_event.wait(timeout=3.0) or self.write_error:
+            self._is_cancelled = True
             self.is_recording = False
             self.q.put(None)
             if self._writer_thread:
                 self._writer_thread.join(timeout=2.0)
                 self._writer_thread = None
             if self.filepath and os.path.exists(self.filepath):
+                _remove_file_with_retry(self.filepath)
+            if self.meta_filepath and os.path.exists(self.meta_filepath):
+                _remove_file_with_retry(self.meta_filepath)
+            if self.uses_encrypted_container and self.rec_id and self.key_store:
                 try:
-                    os.remove(self.filepath)
+                    self.key_store.delete_key(self.rec_id)
                 except Exception:
                     pass
-            if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
-                try:
-                    os.remove(self.meta_filepath)
-                except Exception:
-                    pass
+            self.active_rec_id = None
+            self.rec_id = None
             raise RuntimeError(f"録音ファイルの初期化に失敗しました: {self.write_error or 'タイムアウト'}")
 
-        # セッション開始証明 (.meta) を書き込み
-        self._write_session_meta(unique_id=unique_id, env_tag=env_tag)
+        # レガシー WAV モードのみセッション開始証明 (.meta) を書き込み
+        if not self.in_memory and not self.uses_encrypted_container:
+            self._write_session_meta(unique_id=unique_id, env_tag=env_tag)
 
         self.last_callback_time = time.time()
 
@@ -333,21 +523,26 @@ class AudioRecorder:
             )
             self._stream.start()
         except Exception as e:
+            self._is_cancelled = True
             self.is_recording = False
             self.q.put(None)
             if self._writer_thread:
                 self._writer_thread.join(timeout=2.0)
                 self._writer_thread = None
             if self.filepath and os.path.exists(self.filepath):
+                _remove_file_with_retry(self.filepath)
+            if self.meta_filepath and os.path.exists(self.meta_filepath):
+                _remove_file_with_retry(self.meta_filepath)
+            if self.uses_encrypted_container and self.rec_id and self.key_store:
                 try:
-                    os.remove(self.filepath)
+                    self.key_store.delete_key(self.rec_id)
                 except Exception:
                     pass
-            if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
-                try:
-                    os.remove(self.meta_filepath)
-                except Exception:
-                    pass
+            self.active_rec_id = None
+            self.rec_id = None
+            if self._in_memory_pcm is not None:
+                secure_zero_bytearray(self._in_memory_pcm)
+                self._in_memory_pcm = None
             if self._stream:
                 try:
                     self._stream.close()
@@ -364,11 +559,7 @@ class AudioRecorder:
         return True
 
     def _write_session_meta(self, unique_id: str, env_tag: str):
-        """
-        録音開始時に、MeSA の秘密鍵で暗号署名した開始証明ファイル (.meta) を作成。
-        不慮のクラッシュ発生時でも、次回起動時に正規の MeSA 録音であると証明し、
-        安全に VERIFIED_PROD への自動復元・昇格を可能にする。
-        """
+        """[レガシー WAV モード専用] 録音開始時に HMAC 署名済み開始証明ファイル (.meta) を作成。"""
         if not self.key_info or not isinstance(self.key_info, dict):
             return
         raw_key = self.key_info.get("hmac_key")
@@ -377,7 +568,9 @@ class AudioRecorder:
             return
         try:
             hmac_key_bytes = (
-                bytes.fromhex(raw_key) if (isinstance(raw_key, str) and len(raw_key) == 64) else (raw_key.encode("utf-8") if isinstance(raw_key, str) else raw_key)
+                bytes.fromhex(raw_key)
+                if (isinstance(raw_key, str) and len(raw_key) == 64)
+                else (raw_key.encode("utf-8") if isinstance(raw_key, str) else raw_key)
             )
             key_id_str = raw_key_id.hex() if isinstance(raw_key_id, bytes) else str(raw_key_id)
             start_iso = self.start_time.isoformat()
@@ -391,7 +584,7 @@ class AudioRecorder:
                 "key_id": key_id_str,
                 "sig": sig_hex,
             }
-            if hasattr(self, "meta_filepath") and self.meta_filepath:
+            if self.meta_filepath:
                 with open(self.meta_filepath, "w", encoding="utf-8") as f:
                     json.dump(meta_data, f)
         except Exception:
@@ -456,11 +649,32 @@ class AudioRecorder:
             if self.write_error:
                 raise RuntimeError(f"録音データの書き込み中にエラーが発生しました: {self.write_error}")
 
+            self.end_time = datetime.datetime.now()
+            duration = (self.end_time - self.start_time).total_seconds() if self.start_time else 0.0
+
+            # オンメモリ録音モードの戻り値（ディスク書込み一切なし）
+            if self.in_memory:
+                pcm_buf = self._in_memory_pcm
+                self._in_memory_pcm = None
+                return {
+                    "filepath": None,
+                    "filename": None,
+                    "pcm_buffer": pcm_buf if pcm_buf is not None else bytearray(),
+                    "sample_rate": self.sample_rate,
+                    "channels": self.channels,
+                    "start_time": self.start_time,
+                    "end_time": self.end_time,
+                    "duration": duration,
+                    "callback_count": self.callback_count,
+                    "total_frames": self.total_frames,
+                    "last_status": self.last_status,
+                    "status": self._target_status,
+                    "in_memory": True,
+                }
+
             # 6. ファイルの存在確認
             if not self.filepath or not os.path.exists(self.filepath) or os.path.getsize(self.filepath) == 0:
                 raise RuntimeError("録音ファイルが空であるか、正しく保存されませんでした。")
-
-            self.end_time = datetime.datetime.now()
 
             # 正規のファイル名に確定（リネーム成功時のみ filename を新名に更新）
             start_str = (
@@ -471,8 +685,10 @@ class AudioRecorder:
             end_str = self.end_time.strftime("%Y%m%d_%H%M%S")
             unique_id = uuid.uuid4().hex[:8]
             env_tag = "PROD" if self.env == "PRODUCTION" else "TEST"
-            candidate_filename = f"{start_str}-{end_str}_{env_tag}_{unique_id}.wav"
+            ext = MESAENC_EXTENSION if self.uses_encrypted_container else ".wav"
+            candidate_filename = f"{start_str}-{end_str}_{env_tag}_{unique_id}{ext}"
 
+            assert self.output_dir is not None
             final_filepath = os.path.join(self.output_dir, candidate_filename)
             if self.filepath and os.path.exists(self.filepath):
                 try:
@@ -489,33 +705,49 @@ class AudioRecorder:
             else:
                 self.filename = os.path.basename(self.filepath) if self.filepath else None
 
-            duration = (self.end_time - self.start_time).total_seconds() if self.start_time else 0.0
-
-            # 正常確定時はセッション開始証明 (.meta) を削除
-            if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
+            # レガシー WAV モードの正常確定時はセッション開始証明 (.meta) を削除
+            if self.meta_filepath and os.path.exists(self.meta_filepath):
                 _remove_file_with_retry(self.meta_filepath)
                 self.meta_filepath = None
+
+            recorded_rec_id = self.rec_id
+            effective_status = (
+                RecordingStatus.COMPLETED
+                if (self.uses_encrypted_container and self._target_status == RecordingStatus.COMPLETED)
+                else (
+                    RecordingStatus.INTERRUPTED
+                    if self.uses_encrypted_container
+                    else self._target_status
+                )
+            )
+            self.active_rec_id = None
 
             return {
                 "filepath": self.filepath,
                 "filename": self.filename,
+                "rec_id": recorded_rec_id,
+                "encrypted": self.uses_encrypted_container,
                 "start_time": self.start_time,
                 "end_time": self.end_time,
                 "duration": duration,
                 "callback_count": self.callback_count,
                 "total_frames": self.total_frames,
                 "last_status": self.last_status,
-                "status": self._target_status,
+                "status": effective_status,
             }
         finally:
+            self.active_rec_id = None
             self._stopping = False
 
     def cancel_recording(self):
         """
-        録音を中止し、未確定の一時ファイルを即座に破棄・削除する。
-        正規WAVへのリネームを行わず、端末内に個人情報やゴミファイルを残さない。
+        録音を中止し、未確定の一時ファイル・DEK・オンメモリバッファを即座に破棄・削除する。
+        正規ファイルへのリネームを行わず、端末内に個人情報やゴミファイルを残さない。
         """
         if not self.is_recording:
+            if self._in_memory_pcm is not None:
+                secure_zero_bytearray(self._in_memory_pcm)
+                self._in_memory_pcm = None
             return
 
         self._is_cancelled = True
@@ -540,7 +772,12 @@ class AudioRecorder:
                 pass
             self._writer_thread = None
 
-        # 3. 未確定の一時ファイルをディスクから安全に完全削除（短時間リトライ付き）
+        # 3. オンメモリバッファをゼロ埋め解放
+        if self._in_memory_pcm is not None:
+            secure_zero_bytearray(self._in_memory_pcm)
+            self._in_memory_pcm = None
+
+        # 4. 未確定の一時ファイルをディスクから安全に完全削除（短時間リトライ付き）
         if self.filepath and os.path.exists(self.filepath):
             if not _remove_file_with_retry(self.filepath):
                 try:
@@ -548,11 +785,20 @@ class AudioRecorder:
                     setup_logger().warning("[RECORDER_CANCEL_FAILED] category=FILE_IO")
                 except Exception:
                     pass
-            self.filepath = None
+        self.filepath = None
 
-        if hasattr(self, "meta_filepath") and self.meta_filepath and os.path.exists(self.meta_filepath):
+        # 5. 暗号化モードで DEK が残存していれば確実に破棄（writer.abort() 後の保険）
+        if self.uses_encrypted_container and self.rec_id and self.key_store:
+            try:
+                self.key_store.delete_key(self.rec_id)
+            except Exception:
+                pass
+        self.rec_id = None
+        self.active_rec_id = None
+
+        if self.meta_filepath and os.path.exists(self.meta_filepath):
             _remove_file_with_retry(self.meta_filepath)
-            self.meta_filepath = None
+        self.meta_filepath = None
 
         self.filename = None
         self.start_time = None
@@ -563,4 +809,3 @@ class AudioRecorder:
         self._target_status = RecordingStatus.UNKNOWN
         self._is_cancelled = False
         self._stopping = False
-

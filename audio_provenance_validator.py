@@ -1,23 +1,37 @@
 """
-MeSA Audio Provenance Validator モジュール (v5.1 確定仕様 / Phase 3B)
-インメモリにおける音声出自（MESA チャンク、HMAC 署名、PCM SHA-256、KeyID、環境タグ）の完全検証エンジン。
+MeSA Audio Provenance Validator モジュール (v2.5.0 / .mesaenc + レガシー MESA WAV 統合検証エンジン)
+インメモリにおける音声出自（`.mesaenc` AES-256-GCM コンテナ / レガシー MESA チャンク HMAC 署名・
+PCM SHA-256・KeyID・環境タグ）の完全検証エンジン。
 
 【設計原則】
-1. 完全インメモリ検証: ディスク再読み込みを行わず、メモリ上の一括バイナリに対して RIFF 構造と署名を検証。
-2. 改ざん検知の最優先: MESA チャンクが存在するにもかかわらず検証不一致となった場合、絶対に未署名扱いへ格下げせず TAMPERED として遮断。
-3. TEST/PROD 厳格分離: 選択経路やファイル名に依存せず、内部署名に基づいて環境不一致送信を遮断。
-4. 未署名音声ポリシー: TEST モードのみ警告・明示同意を条件に許可。PROD モードは未署名送信を全面禁止。
+1. 完全インメモリ検証: ディスク再読み込みを行わず、メモリ上の一括バイナリに対して構造・復号・署名を検証。
+2. `.mesaenc` 優先判定 (マジック `b"MSEN"`):
+   - 外部選択 (`is_external=True`) であっても `b"MSEN"` を最優先で検証し、本番 `.mesaenc` のテスト環境への
+     すり替え送信や未署名格下げを完全に遮断する。
+   - 復号済み平文 PCM は `bytearray` として `details["verified_pcm"]` へ返し、送信側 (`AudioProcessor`) の
+     `finally` でベストエフォートのゼロ埋め解放と連動させる。
+   - 「生存中の異常停止 (`VALID_INTERRUPTED`: `is_interrupted=True, is_crash_recovered=False`)」と
+     「電源断・強制終了のクラッシュ復旧 (`INCOMPLETE_CRASH`: `is_interrupted=False, is_crash_recovered=True`)」
+     を明確に分離して `details` へ返す。
+3. 改ざん検知の最優先: 署名・認証タグ・連番・環境タグ不一致は絶対に未署名扱いへ格下げせず `TAMPERED` として遮断。
+4. TEST/PROD 厳格分離: 選択経路やファイル名に依存せず、内部認証情報に基づいて環境不一致送信を遮断。
+5. 未署名音声ポリシー: TEST モードのみ警告・明示同意を条件に許可。PROD モードは未署名送信を全面禁止。
 """
 
-import struct
-import hmac
+from __future__ import annotations
+
 import hashlib
+import hmac
+import struct
 from enum import Enum, IntEnum
-from typing import Optional, Tuple, Dict, Any, Union
+from typing import Any, Dict, Optional, Tuple, Union
+
+from recording_key_store import ENV_PROD, RecordingKeyStore
 
 MESA_FOURCC = b"mesa"
 MESA_CHUNK_SIZE = 112
 MESA_TOTAL_CHUNK_LEN = 120
+MESAENC_MAGIC = b"MSEN"
 
 # MESA v1 形式 (既存互換用)
 MESA_V1_PAYLOAD_FORMAT = "<4sHH8s16sqIHH32s32s"
@@ -33,7 +47,7 @@ MESA_HEADER_FORMAT = MESA_V2_HEADER_FORMAT
 
 
 class RecordingStatus(IntEnum):
-    """MESA v2 録音終了状態 (0: 未確定/不明, 1: 正常終了, 2: 中断/異常終了)"""
+    """MESA 録音終了状態 (0: 未確定/不明, 1: 正常終了, 2: 中断/異常終了)"""
     UNKNOWN = 0
     COMPLETED = 1
     INTERRUPTED = 2
@@ -52,32 +66,29 @@ class ProvenanceStatus(str, Enum):
 
 
 class AudioProvenanceValidator:
-    """インメモリ音声データの出自検証と送信制御判定クラス"""
+    """インメモリ音声データの出自検証と送信制御判定クラス（`.mesaenc` / レガシー WAV 両対応）。"""
 
     def __init__(
         self,
         active_key: Optional[Union[bytes, str]] = None,
         active_key_id: Optional[Union[bytes, str]] = None,
+        *,
+        key_store: Optional[RecordingKeyStore] = None,
     ):
         """
         バリデータを初期化。
 
-        :param active_key: HMAC検証用のアクティブ秘密鍵 (32バイトバイナリまたは64文字16進文字列)
-        :param active_key_id: アクティブ鍵のKeyID
-            - 本番正規入力: KeyringVaultManager が発行する 16文字の16進文字列 (SHA-256先頭16文字)。
-            - 内部保持形式: 16文字の16進文字列は bytes.fromhex() により 8バイトバイナリに変換して self.active_key_id に保持。
-            - 既存互換性: テストおよび直接バイナリ指定のために bytes 形式 (8バイト) も受け入れる。
-            - 照合対象: MESAチャンク (<8s) からアンパックされる KeyID も 8バイトバイナリであり、内部保持バイナリと直接照合される。
+        :param active_key: レガシー WAV HMAC 検証用のアクティブ秘密鍵 (32バイトバイナリまたは64文字16進文字列)
+        :param active_key_id: レガシー WAV アクティブ鍵の KeyID (16文字16進文字列または8バイトバイナリ)
+        :param key_store: `.mesaenc` コンテナの復号・検証に使用する DEK ストア (`RecordingKeyStore`)
         """
+        self.key_store = key_store
+
         if isinstance(active_key, str):
             self.active_key = bytes.fromhex(active_key) if len(active_key) == 64 else active_key.encode("utf-8")
         else:
             self.active_key = active_key
 
-        # KeyIDの正規化と内部保持 (8バイトバイナリ):
-        # - 本番正規形式: 16文字の16進文字列 -> bytes.fromhex() により8バイトバイナリに変換
-        # - 既存互換形式: bytes 形式 (直接8バイト指定) も受け入れ
-        # - MESAチャンク (<8s) からアンパックされる KeyID (8バイトバイナリ) と直接比較する
         if isinstance(active_key_id, str):
             self.active_key_id = bytes.fromhex(active_key_id) if len(active_key_id) == 16 else active_key_id.encode("utf-8")[:8]
         elif isinstance(active_key_id, bytes):
@@ -88,18 +99,138 @@ class AudioProvenanceValidator:
         if self.active_key_id and len(self.active_key_id) < 8:
             self.active_key_id = self.active_key_id.ljust(8, b"\x00")
 
+    def _validate_mesaenc_in_memory(
+        self,
+        raw_bytes: bytes | bytearray | memoryview,
+        *,
+        allow_unrecovered_crash_tail: bool = False,
+    ) -> Tuple[ProvenanceStatus, Dict[str, Any]]:
+        """`.mesaenc` (先頭 `b"MSEN"`) バイナリを完全検証・復号して `ProvenanceStatus` へ写像する。"""
+        from encrypted_audio_container import (
+            ContainerStatus,
+            decrypt_and_verify_mesaenc,
+        )
+
+        if self.key_store is None:
+            return ProvenanceStatus.UNVERIFIABLE_KEY_ID, {
+                "format": "mesaenc",
+                "container_status": ContainerStatus.KEY_STORE_ERROR.value,
+                "reason": "暗号化音声 (.mesaenc) の復号鍵ストア (key_store) が未設定のため検証できません。",
+            }
+
+        res = decrypt_and_verify_mesaenc(
+            raw_bytes,
+            self.key_store,
+            allow_incomplete_crash=True,
+        )
+
+        if res.status == ContainerStatus.TAMPERED:
+            res.clear_pcm()
+            return ProvenanceStatus.TAMPERED, {
+                "format": "mesaenc",
+                "container_status": res.status.value,
+                "reason": res.reason or "暗号化音声コンテナの改ざんまたは認証不一致を検知しました。",
+            }
+
+        if res.status in (ContainerStatus.KEY_MISSING, ContainerStatus.KEY_STORE_ERROR):
+            res.clear_pcm()
+            return ProvenanceStatus.UNVERIFIABLE_KEY_ID, {
+                "format": "mesaenc",
+                "container_status": res.status.value,
+                "rec_id": res.header.rec_id if res.header else None,
+                "reason": res.reason or "対応する復号鍵 (DEK) が取得できないため検証できません。",
+            }
+
+        if res.status in (
+            ContainerStatus.UNSUPPORTED_VERSION,
+            ContainerStatus.INVALID_FORMAT,
+            ContainerStatus.INCOMPLETE_EMPTY,
+            ContainerStatus.SIZE_EXCEEDED,
+        ):
+            res.clear_pcm()
+            return ProvenanceStatus.INVALID_WAV, {
+                "format": "mesaenc",
+                "container_status": res.status.value,
+                "reason": res.reason or "暗号化音声コンテナの形式が不正または未対応です。",
+            }
+
+        if res.status == ContainerStatus.INCOMPLETE_CRASH:
+            # 末尾に未完了書きかけバイトが残存する「未復旧」ファイルは、
+            # 起動時復旧 (`recover_crashed_mesaenc_file`) を経るか明示許可がない限り Fail-Closed で拒否する。
+            if res.truncated_tail_bytes > 0 and not allow_unrecovered_crash_tail:
+                res.clear_pcm()
+                return ProvenanceStatus.INVALID_WAV, {
+                    "format": "mesaenc",
+                    "container_status": res.status.value,
+                    "is_crash_recovered": True,
+                    "is_interrupted": False,
+                    "truncated_tail_bytes": res.truncated_tail_bytes,
+                    "reason": (
+                        f"未復旧のクラッシュ中断ファイルです（末尾未完了バイト: {res.truncated_tail_bytes}B）。"
+                        "復旧処理を実行してから送信してください。"
+                    ),
+                }
+
+        if res.header is None or res.pcm_data is None:
+            res.clear_pcm()
+            return ProvenanceStatus.INVALID_WAV, {
+                "format": "mesaenc",
+                "container_status": res.status.value,
+                "reason": "復号結果のヘッダまたは音声データが欠落しています。",
+            }
+
+        is_interrupted_flag = res.status == ContainerStatus.VALID_INTERRUPTED
+        is_crash_recovered_flag = res.status == ContainerStatus.INCOMPLETE_CRASH
+
+        details: Dict[str, Any] = {
+            "format": "mesaenc",
+            "container_status": res.status.value,
+            "env": res.header.env,
+            "origin_env": 1 if res.header.env == ENV_PROD else 2,
+            "uuid": res.header.rec_id,
+            "rec_id": res.header.rec_id,
+            "timestamp_utc": res.header.created_utc_ms,
+            "pcm_len": len(res.pcm_data),
+            "verified_pcm": res.pcm_data,  # bytearray: AudioProcessor の finally でゼロ埋め解放
+            "samplerate": res.header.sample_rate,
+            "channels": res.header.channels,
+            "mesa_version": res.header.format_version,
+            "recording_status": res.recording_status,
+            "is_interrupted": is_interrupted_flag,
+            "is_crash_recovered": is_crash_recovered_flag,
+            "truncated_tail_bytes": res.truncated_tail_bytes,
+            "frame_count": res.frame_count,
+            "duration_sec": res.duration_sec,
+        }
+
+        if res.header.env == ENV_PROD:
+            return ProvenanceStatus.VERIFIED_PROD, details
+        return ProvenanceStatus.VERIFIED_TEST, details
+
     def validate_in_memory(
         self,
         raw_bytes: bytes,
         filename: Optional[str] = None,
         is_external: bool = False,
+        *,
+        allow_unrecovered_crash_tail: bool = False,
     ) -> Tuple[ProvenanceStatus, Dict[str, Any]]:
         """
-        メモリ上の WAV バイナリバイト列を一括パースし、出自および完全性を検証。
+        メモリ上の音声バイナリ（`.mesaenc` または WAV）を一括パースし、出自および完全性を検証。
         戻り値: (ProvenanceStatus, 詳細辞書)
         """
         if not raw_bytes:
             return ProvenanceStatus.INVALID_WAV, {"reason": "ファイルが空です"}
+
+        # 0. 暗号化コンテナ `.mesaenc` (先頭 `b"MSEN"` または拡張子 `.mesaenc`) は
+        #    外部選択 (`is_external=True`) であっても最優先で検証し、本番音声の未署名格下げを防ぐ。
+        is_mesaenc_magic = len(raw_bytes) >= 4 and raw_bytes[:4] == MESAENC_MAGIC
+        is_mesaenc_ext = bool(filename and filename.lower().endswith(".mesaenc"))
+        if is_mesaenc_magic or is_mesaenc_ext:
+            return self._validate_mesaenc_in_memory(
+                raw_bytes,
+                allow_unrecovered_crash_tail=allow_unrecovered_crash_tail,
+            )
 
         # 外部音声の安全判定：
         # 外部選択されたファイルに MESA 署名チャンク (b"mesa") が一切存在しない場合、
@@ -224,6 +355,7 @@ class AudioProvenanceValidator:
                     return ProvenanceStatus.TAMPERED, {"reason": "PCM フォーマット情報改変検知"}
 
                 details = {
+                    "format": "wav",
                     "env": "PROD" if origin_env == 1 else "TEST",
                     "origin_env": origin_env,
                     "uuid": rec_uuid.hex(),
@@ -234,6 +366,8 @@ class AudioProvenanceValidator:
                     "channels": channels,
                     "mesa_version": version,
                     "recording_status": rec_status,
+                    "is_interrupted": (rec_status == RecordingStatus.INTERRUPTED),
+                    "is_crash_recovered": False,
                 }
 
                 if origin_env == 1:
@@ -244,12 +378,12 @@ class AudioProvenanceValidator:
                     return ProvenanceStatus.TAMPERED, {"reason": f"不正な OriginEnv: {origin_env}"}
 
         # 3. data チャンク終端以降に mesa が含まれる場合（中途半端なチャンク・破損・位置異常）
-        # PCM 音声データ本体の偶然の "mesa" バイト列による誤検知は避ける。
         if not has_mesa_at_tail and MESA_FOURCC in raw_bytes[44 + data_size:]:
             return ProvenanceStatus.TAMPERED, {"reason": "不完全または位置異常の MESA チャンクを検知"}
 
         # 4. MESA チャンクが一切存在しない場合（未署名音声）
         details = {
+            "format": "wav",
             "pcm_len": len(pcm_bytes),
             "verified_pcm": pcm_bytes,
             "samplerate": samplerate,
@@ -301,7 +435,7 @@ class AudioProvenanceValidator:
         user_consented: bool = False,
     ) -> bool:
         """
-        送信可否判定 (v5.1 / Phase 3B 改定ポリシー)
+        送信可否判定 (v5.1 / v2.5.0 改定ポリシー)
         - VERIFIED_PROD: PROD環境のみ許可。TEST環境は全経路で絶対拒否。
         - VERIFIED_TEST: TEST環境のみ許可。PROD環境は拒否。
         - 未署名音声 (UNSIGNED_*): TEST環境のみ明示的同意 (user_consented=True) で許可。PROD環境は全面禁止。
@@ -315,7 +449,6 @@ class AudioProvenanceValidator:
         is_test = env_kind == "TEST"
 
         if status == ProvenanceStatus.VERIFIED_PROD:
-            # PROD音声はPROD環境でのみ許可。TEST環境へは外部選択・リネーム問わず絶対不可！
             return is_prod
 
         if status == ProvenanceStatus.VERIFIED_TEST:
@@ -327,10 +460,7 @@ class AudioProvenanceValidator:
             ProvenanceStatus.UNSIGNED_LEGACY,
         ):
             if is_prod:
-                # PROD環境は未署名音声を送信不可
                 return False
-            # TEST環境は利用者の明示的同意を必須条件として許可
             return bool(user_consented)
 
-        # 改ざん、未知KeyID、破損WAVは如何なる場合も送信拒否
         return False
