@@ -119,7 +119,12 @@ def secure_zero_bytearray(buf: Optional[bytearray]) -> None:
         except Exception:
             for idx in range(n):
                 buf[idx] = 0
-    buf.clear()
+    try:
+        buf.clear()
+    except BufferError:
+        # 外部の NumPy ビュー等が一時的にエクスポート参照を保持している場合でも、
+        # 上記の memset(0) による中身ゼロ埋めは完了済みのため例外で落とさない。
+        pass
 
 
 def _env_to_tag(env: str) -> int:

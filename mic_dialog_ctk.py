@@ -1330,6 +1330,12 @@ class MicrophoneSettingsDialog(ctk.CTkToplevel):
         self.destroy()
 
     def destroy(self):
+        if getattr(self, "is_playing", False):
+            self.is_playing = False
+            try:
+                sd.stop()
+            except Exception:
+                pass
         self._clear_test_audio_buffer()
         super().destroy()
 
