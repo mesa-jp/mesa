@@ -12,6 +12,9 @@ truststore==0.10.5
 # Windows Credential Locker / Keyring Vault Storage
 keyring==25.7.0
 
+# Local Audio Encryption (AES-256-GCM; Apache-2.0 / BSD dual-licensed, LGPL-free)
+cryptography==50.0.2
+
 # Audio I/O & DSP (Microphone Capture & Real-Time VU Meter)
 sounddevice==0.5.6
 numpy==2.5.4

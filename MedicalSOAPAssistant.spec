@@ -23,6 +23,7 @@ a = Analysis(
         'customtkinter',
         'truststore',
         'keyring.backends.Windows',
+        'cryptography.hazmat.primitives.ciphers.aead',
         'google.genai',
         'pydantic',
         'providers',
