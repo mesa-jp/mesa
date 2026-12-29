@@ -2,9 +2,9 @@
   MeSA (Medical SOAP Assistant) セットアップ手順書 (Open Beta 版)
 ======================================================================
 文書ID: MESA-GUIDE-SETUP-001
-版数  : 第3.3.0版 (Open Beta 適用版)
-更新日: 2026-12-22
-対象  : Medical SOAP Assistant (MeSA) v2.4.0-beta.1 (Windows 64-bit)
+版数  : 第3.4.0版 (Open Beta 適用版)
+更新日: 2026-12-29
+対象  : Medical SOAP Assistant (MeSA) v2.5.0-beta.1 (Windows 64-bit)
 
 本書は、MeSA を PC へ導入し、外部 AI サービス（AmiVoice Cloud Platform＋
 Amazon Bedrock、Google AI Studio、または Google Cloud Vertex AI）との
@@ -31,24 +31,25 @@ Amazon Bedrock、Google AI Studio、または Google Cloud Vertex AI）との
 ======================================================================
 1. はじめに・事前確認（テスト環境／本番環境の使い分け）
 ======================================================================
-MeSA は開発元の中継サーバーを持たず、利用者ご自身の Google アカウント／
-プロジェクト設定を通じて Google AI へ直接通信します（BYOK・自己管理）。
+MeSA は開発元の中継サーバーを持たず、利用者ご自身の接続設定を通じて
+契約先の外部 AI（AmiVoice + Amazon Bedrock、または Google AI）へ直接通信します
+（自己管理）。
 
 (1) 「テスト環境」と「本番環境」の厳格な区分
     ・テスト環境 (実験・プロンプト検証)
-      - 接続先：Google AI Studio（API キー）または Vertex AI（ADC）
+      - 接続先：Google AI Studio（API キー）、Vertex AI（ADC）、または
+                AmiVoice (nolog) + Amazon Bedrock（2鍵 API キー）
       - 用途  ：100% 架空の会話、模擬音声、合成音声専用
       - 注意  ：実患者情報・要配慮個人情報・無承諾の第三者肉声は禁止です。
-    ・本番環境 (Vertex AI 国内限定)
-      - 接続先：Google Cloud Vertex AI（ADC 認証・国内リージョン限定）
-      - 用途  ：【Open Beta 運用方針】医療情報保護上の本質的な懸念である
-                不正利用監視（Abuse Monitoring）の一時保管・海外含む人手確認の
-                対象となり得る点（標準オンライン契約では解除不可）を踏まえ、
-                人手確認や不要な保存を回避できる新本番接続方式への刷新検証が
-                完了するまで原則として模擬会話・合成音声等による検証専用
-                （実患者・実臨床データは投入不可）とします。
-                ※法人・正規代理店経由で個別に Abuse Monitoring オプトアウト
-                  （ZDR）契約を取得し、所属機関規定を満たす組織による利用を除く。
+    ・本番環境 (国内限定)
+      - 接続先：① AmiVoice (nolog) + Amazon Bedrock（東京 ap-northeast-1 / jp.*
+                  ・AWS「データ保持なし」設定前提／本番推奨。詳しい図解手順は
+                  公式サイト https://mesa-jp.github.io/ を参照）
+                ② Google Cloud Vertex AI（ADC 認証・国内リージョン限定）
+      - 用途  ：診療記録下書き作成の事務補助。なお Vertex AI の標準オンライン
+                契約では不正利用監視（Abuse Monitoring）の一時保管・人手確認の
+                対象となり得るため、Google との個別のデータ非保存契約がない場合は
+                Vertex AI へ実患者データを送信せず、模擬音声検証専用としてください。
       - 注意  ：診断・治療・処方の代替には使えません。通常送信後は医師自身の
                 記憶・メモと照合して必ず内容を確認・修正してください。
 
@@ -228,9 +229,10 @@ MeSA は開発元の中継サーバーを持たず、利用者ご自身の Googl
 4. 右ペインに S / O / A / P の下書きが表示されれば初期動作確認は完了です。
 
 ※認証情報の保管場所とローカルファイル構成：
-  API キーと HMAC 鍵は Windows 資格情報マネージャー（`MedicalSOAPAssistant`）、
+  API キー、録音ファイル別の復号鍵（DEK）、および旧版互換 HMAC 鍵は
+  Windows 資格情報マネージャー（`MedicalSOAPAssistant`）、
   プロファイル一覧は DPAPI 暗号化された `%LOCALAPPDATA%\MedicalSOAPAssistant\config\profiles.dat`
-  に保存されます。詳細は `docs\DATA_PRIVACY_AND_SECURITY_POLICY.md` をご覧ください。
+  に保存されます。詳細は `docs\DATA_PRIVACY_AND_SECURITY_POLICY.md`（第21版）をご覧ください。
 
 ======================================================================
 8. トラブルシューティング
