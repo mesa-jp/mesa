@@ -10,8 +10,9 @@
 Amazon Bedrock、Google AI Studio、または Google Cloud Vertex AI）との
 接続設定および初回動作確認を行うためのセットアップ手順書です。
 ※利用条件・禁止事項・法務事項の詳細は「docs\USER_TERMS_AND_DISCLAIMER.md」
- （第17版）、データ保護・オンザフライ暗号化・各サービス側の保持条件の詳細は
- 「docs\DATA_PRIVACY_AND_SECURITY_POLICY.md」（第21版）をご参照ください。
+ （第18版）、データ保護・オンザフライ暗号化・送信後一時保持／終了時削除・
+ 各サービス側の保持条件の詳細は「docs\DATA_PRIVACY_AND_SECURITY_POLICY.md」
+ （第22版）をご参照ください。
 ※図解付きの最新接続ガイド（AmiVoice + Amazon Bedrock 設定手順を含む）は
   公式製品サイト（https://mesa-jp.github.io/）もご参照ください。
 
@@ -85,8 +86,8 @@ MeSA は開発元の中継サーバーを持たず、利用者ご自身の接続
        ├── licenses/                 (第三者ライセンス原文一式)
        └── docs/
            ├── USER_MANUAL.md                   (基本操作マニュアル)
-           ├── USER_TERMS_AND_DISCLAIMER.md     (利用規約・免責事項 第17版)
-           └── DATA_PRIVACY_AND_SECURITY_POLICY.md (データ保護仕様 第21版)
+           ├── USER_TERMS_AND_DISCLAIMER.md     (利用規約・免責事項 第18版)
+           └── DATA_PRIVACY_AND_SECURITY_POLICY.md (データ保護仕様 第22版)
     ※`MeSA.exe` 単体だけを別の場所へ移動すると起動しません。必ず展開
       フォルダごと保管し、必要に応じてショートカットを作成してください。
 
@@ -220,8 +221,11 @@ MeSA は開発元の中継サーバーを持たず、利用者ご自身の接続
    「● 録音開始」→「■ 録音終了」で録音します。
 3. 中央リストで音声を選び、以下の違いを確認してください：
    ・**「選択した音声を送信」**（通常送信）：
-     SOAP 下書きが画面に表示された直後に、暗号化録音ファイル（`.mesaenc`）と
-     対応する復号鍵の自動削除を実行します。削除後はアプリから聞き直せません。
+     既定（一時保持・聞き直し対応モード）では送信後もアプリ起動中のみ
+     暗号化音声（`.mesaenc`）を保持し、AmiVoice＋Bedrock 経路では
+     タイムスタンプから該当箇所を聞き直せます（通常終了時に `.mesaenc` と
+     復号鍵を自動削除し、端末に極力残さない設計です。「⚙ その他設定」で
+     画面表示直後に即時削除するモードへ切り替えることもできます）。
    ・**「⚡ 音声を残して送信 (SOAP検証用)」**（テスト環境のみ）：
      送信成功後も録音音声を残したまま結果を確認できます。
    ・**「📁 外部音声ファイルを選択して送信 (TEST限定)」**（テスト環境のみ）：
@@ -232,7 +236,7 @@ MeSA は開発元の中継サーバーを持たず、利用者ご自身の接続
   API キー、録音ファイル別の復号鍵（DEK）、および旧版互換 HMAC 鍵は
   Windows 資格情報マネージャー（`MedicalSOAPAssistant`）、
   プロファイル一覧は DPAPI 暗号化された `%LOCALAPPDATA%\MedicalSOAPAssistant\config\profiles.dat`
-  に保存されます。詳細は `docs\DATA_PRIVACY_AND_SECURITY_POLICY.md`（第21版）をご覧ください。
+  に保存されます。詳細は `docs\DATA_PRIVACY_AND_SECURITY_POLICY.md`（第22版）をご覧ください。
 
 ======================================================================
 8. トラブルシューティング
@@ -279,8 +283,8 @@ A5. ログは `%LOCALAPPDATA%\MedicalSOAPAssistant\logs\app.log` に保存され
 ・同梱文書
   - 全体概要　　　　　　　　：README.md
   - 基本操作マニュアル　　　：docs\USER_MANUAL.md
-  - 利用規約・免責事項　　　：docs\USER_TERMS_AND_DISCLAIMER.md（第17版）
-  - データ保護・プライバシー：docs\DATA_PRIVACY_AND_SECURITY_POLICY.md（第21版）
+  - 利用規約・免責事項　　　：docs\USER_TERMS_AND_DISCLAIMER.md（第18版）
+  - データ保護・プライバシー：docs\DATA_PRIVACY_AND_SECURITY_POLICY.md（第22版）
 
 ・Google 公式資料（2026年12月10日確認時点）
   - Google AI Studio　　　　　：https://aistudio.google.com/

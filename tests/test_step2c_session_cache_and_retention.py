@@ -431,8 +431,13 @@ class TestMainStep2CSessionIntegration(unittest.TestCase):
         )
         app._on_copy_soap()
 
-        # 全件コピー済で通常終了 -> モード A 通常送信の PROD/TEST は自動削除、TEST keep_audio は残存
-        app.on_close_requested()
+        # 全件コピー済で通常終了 -> 終了確認ダイアログで「削除して終了」を選ぶと
+        # モード A 通常送信の PROD/TEST (2件) は自動削除、TEST keep_audio は残存
+        with patch.object(main.ctk_messagebox, "ask_yes_no", return_value=True) as mock_ask:
+            app.on_close_requested()
+            mock_ask.assert_called_once()
+            self.assertEqual(mock_ask.call_args.args[0], "終了確認（送信済み音声の削除）")
+            self.assertIn("2 件", mock_ask.call_args.args[1])
         self.app = None  # destroy 済み
 
         self.assertFalse(os.path.exists(p_prod))
@@ -466,18 +471,436 @@ class TestMainStep2CSessionIntegration(unittest.TestCase):
             rec_id=rid_prod,
             error="file_locked_or_undeletable",
         )
+        # 1回目: 終了確認（「削除して終了」= True）、2回目: ロック警告（「戻る（再試行）」= True）
         with patch.object(app, "_delete_recording_file", return_value=locked_outcome), \
-                patch.object(main.ctk_messagebox, "ask_yes_no", return_value=True) as mock_ask, \
+                patch.object(main.ctk_messagebox, "ask_yes_no", side_effect=[True, True]) as mock_ask, \
                 patch.object(app, "_finalize_and_destroy") as mock_destroy:
             app.on_close_requested()
-            mock_ask.assert_called_once()
-            self.assertIn("残存リスク", mock_ask.call_args.args[0])
+            self.assertEqual(mock_ask.call_count, 2)
+            self.assertEqual(mock_ask.call_args_list[0].args[0], "終了確認（送信済み音声の削除）")
+            self.assertIn("残存リスク", mock_ask.call_args_list[1].args[0])
             mock_destroy.assert_not_called()
 
         # 「戻る」を選んだため終了が中断され、ファイル・DEK とも整合保全されている
         self.assertFalse(app._is_closing)
         self.assertTrue(os.path.exists(p_prod))
         self.assertIsNotNone(self.dek_store.get_key(rid_prod))
+
+    def test_mode_b_auto_delete_with_leftover_mode_a_sent_does_not_prompt_or_overwrite_soap(self) -> None:
+        """回帰1(⑥): モード A の [送信済] が残る状態でモード B 自動削除しても未コピー切替確認が出ず SOAP が維持される"""
+        p_mode_a = str(self.records_dir / "20261230_150000-20261230_150005_TEST_b1111111.mesaenc")
+        p_mode_b = str(self.records_dir / "20261230_150500-20261230_150505_TEST_b2222222.mesaenc")
+        rid_a = _create_mesaenc(p_mode_a, ENV_TEST, self.dek_store)
+        rid_b = _create_mesaenc(p_mode_b, ENV_TEST, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app._on_transmission_finished(
+            result=self._ok_result("S) モードAの過去SOAP"),
+            snapshot_target_path=p_mode_a,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        self.assertTrue(os.path.exists(p_mode_a))
+
+        # モード B へ切替（p_mode_a は一覧に残存し、p_mode_b 削除後に先頭インデックス 0 になる）
+        app._on_other_settings_saved({"audio_retention_mode": AudioRetentionMode.DELETE_ON_SOAP_RECEIPT.value})
+        with patch.object(main.ctk_messagebox, "ask_yes_no") as mock_ask:
+            app._on_transmission_finished(
+                result=self._ok_result("S) モードBで新規生成したSOAP"),
+                snapshot_target_path=p_mode_b,
+                snapshot_send_mode="normal",
+                snapshot_is_external=False,
+                snapshot_env="TEST",
+            )
+            mock_ask.assert_not_called()
+
+        self.assertFalse(os.path.exists(p_mode_b))
+        self.assertIsNone(self.dek_store.get_key(rid_b))
+        self.assertTrue(os.path.exists(p_mode_a))
+        self.assertIsNotNone(self.dek_store.get_key(rid_a))
+        self.assertIn("モードBで新規生成したSOAP", app.text_result.get("1.0", "end-1c"))
+        self.assertIsNone(app._displayed_soap_filepath)
+        self.assertTrue(app.has_unsaved_soap)
+
+    def test_theme_switch_with_unsaved_mode_b_soap_does_not_prompt_or_overwrite_soap(self) -> None:
+        """回帰2(⑥潜在バグ): 未コピーのモード B SOAP 表示中に外観モードを切り替えても切替確認が出ず SOAP が維持される"""
+        p_mode_a = str(self.records_dir / "20261230_151000-20261230_151005_TEST_c1111111.mesaenc")
+        p_mode_b = str(self.records_dir / "20261230_151500-20261230_151505_TEST_c2222222.mesaenc")
+        _create_mesaenc(p_mode_a, ENV_TEST, self.dek_store)
+        _create_mesaenc(p_mode_b, ENV_TEST, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app._on_transmission_finished(
+            result=self._ok_result("S) モードAの過去SOAP"),
+            snapshot_target_path=p_mode_a,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        app._on_other_settings_saved({"audio_retention_mode": AudioRetentionMode.DELETE_ON_SOAP_RECEIPT.value})
+        app._on_transmission_finished(
+            result=self._ok_result("S) テーマ切替中も維持されるべきSOAP"),
+            snapshot_target_path=p_mode_b,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+
+        with patch.object(main.ctk_messagebox, "ask_yes_no") as mock_ask:
+            app.apply_ui_appearance_mode("dark")
+            app.apply_ui_appearance_mode("light")
+            mock_ask.assert_not_called()
+
+        self.assertIn("テーマ切替中も維持されるべきSOAP", app.text_result.get("1.0", "end-1c"))
+        self.assertIsNone(app._displayed_soap_filepath)
+        self.assertTrue(app.has_unsaved_soap)
+
+    def test_exit_confirmation_back_is_nondestructive_for_mixed_and_mode_a_only(self) -> None:
+        """回帰3(⑤): 未送信PROD+送信済混在・送信済のみの両ケースで『戻る』が1ファイルも削除せず、『削除して終了』で適切に一括削除される"""
+        # --- Subcase A: 未送信 PROD + モード A 送信済 + TEST keep_audio の混在 ---
+        p_unsent_prod = str(self.records_dir / "20261230_160000-20261230_160005_PROD_d1111111.mesaenc")
+        p_sent_prod = str(self.records_dir / "20261230_160500-20261230_160505_PROD_d2222222.mesaenc")
+        p_keep_test = str(self.records_dir / "20261230_161000-20261230_161005_TEST_d3333333.mesaenc")
+        rid_unsent = _create_mesaenc(p_unsent_prod, ENV_PROD, self.dek_store)
+        rid_sent = _create_mesaenc(p_sent_prod, ENV_PROD, self.dek_store)
+        rid_keep = _create_mesaenc(p_keep_test, ENV_TEST, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app._on_transmission_finished(
+            result=self._ok_result("S) sent prod"),
+            snapshot_target_path=p_sent_prod,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="PRODUCTION",
+        )
+        app._on_copy_soap()
+        app._on_transmission_finished(
+            result=self._ok_result("S) keep test"),
+            snapshot_target_path=p_keep_test,
+            snapshot_send_mode="keep_audio",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        app._on_copy_soap()
+
+        with patch.object(main, "_is_test_automation_mode", return_value=False):
+            # 1回目終了要求 -> 統合確認モーダルが表示され、この時点では 1 件も削除されていない
+            app.on_close_requested()
+            modal = getattr(app, "_active_exit_cleanup_modal", None)
+            self.assertIsNotNone(modal)
+            self.assertIn("未送信の本番録音（1 件）", modal._headline_text)
+            self.assertIn("送信済み音声（1 件）", modal._headline_text)
+            self.assertTrue(os.path.exists(p_unsent_prod))
+            self.assertTrue(os.path.exists(p_sent_prod))
+            self.assertTrue(os.path.exists(p_keep_test))
+
+            # 「戻る」を選択 -> 未送信・送信済みともに 1 ファイルも削除されず作業画面へ戻る
+            modal._on_cancel()
+            self.assertFalse(app._is_closing)
+            self.assertTrue(os.path.exists(p_unsent_prod))
+            self.assertIsNotNone(self.dek_store.get_key(rid_unsent))
+            self.assertTrue(os.path.exists(p_sent_prod))
+            self.assertIsNotNone(self.dek_store.get_key(rid_sent))
+            self.assertTrue(os.path.exists(p_keep_test))
+            self.assertIsNotNone(self.dek_store.get_key(rid_keep))
+
+            # 2回目終了要求 -> 「削除して終了」を選択 -> 未送信 PROD + モード A 送信済の両方を削除し、TEST keep は保護
+            app.on_close_requested()
+            modal2 = getattr(app, "_active_exit_cleanup_modal", None)
+            self.assertIsNotNone(modal2)
+            modal2._on_delete_and_exit()
+            self.app = None  # destroy 済み
+
+        self.assertFalse(os.path.exists(p_unsent_prod))
+        self.assertIsNone(self.dek_store.get_key(rid_unsent))
+        self.assertFalse(os.path.exists(p_sent_prod))
+        self.assertIsNone(self.dek_store.get_key(rid_sent))
+        self.assertTrue(os.path.exists(p_keep_test))
+        self.assertIsNotNone(self.dek_store.get_key(rid_keep))
+        self.assertEqual(len(app.session_soap_cache), 0)
+
+        # --- Subcase B: 未送信 PROD なし・モード A 送信済のみ + TEST keep_audio ---
+        p_sent2 = str(self.records_dir / "20261230_162000-20261230_162005_TEST_d4444444.mesaenc")
+        rid_sent2 = _create_mesaenc(p_sent2, ENV_TEST, self.dek_store)
+        app2 = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app2._on_transmission_finished(
+            result=self._ok_result("S) sent only"),
+            snapshot_target_path=p_sent2,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        app2._on_copy_soap()
+
+        # 「戻る」(False) -> 削除せず終了キャンセル
+        with patch.object(main.ctk_messagebox, "ask_yes_no", return_value=False) as mock_ask:
+            app2.on_close_requested()
+            mock_ask.assert_called_once()
+            self.assertEqual(mock_ask.call_args.args[0], "終了確認（送信済み音声の削除）")
+            self.assertIn("1 件", mock_ask.call_args.args[1])
+        self.assertFalse(app2._is_closing)
+        self.assertTrue(os.path.exists(p_sent2))
+        self.assertIsNotNone(self.dek_store.get_key(rid_sent2))
+        self.assertTrue(app2.session_soap_cache.contains(p_sent2))
+
+        # 「削除して終了」(True) -> p_sent2 のみ削除し、p_keep_test は保持
+        with patch.object(main.ctk_messagebox, "ask_yes_no", return_value=True) as mock_ask:
+            app2.on_close_requested()
+            mock_ask.assert_called_once()
+        self.app = None
+        self.assertFalse(os.path.exists(p_sent2))
+        self.assertIsNone(self.dek_store.get_key(rid_sent2))
+        self.assertTrue(os.path.exists(p_keep_test))
+        self.assertIsNotNone(self.dek_store.get_key(rid_keep))
+
+        # --- Subcase C: TEST keep_audio のみ残存（削除対象 0 件） -> 確認なしで終了しファイル保持 ---
+        app3 = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app3._on_transmission_finished(
+            result=self._ok_result("S) keep only"),
+            snapshot_target_path=p_keep_test,
+            snapshot_send_mode="keep_audio",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        app3._on_copy_soap()
+        with patch.object(main.ctk_messagebox, "ask_yes_no") as mock_ask:
+            app3.on_close_requested()
+            mock_ask.assert_not_called()
+        self.app = None
+        self.assertTrue(os.path.exists(p_keep_test))
+        self.assertIsNotNone(self.dek_store.get_key(rid_keep))
+
+    def test_test_keep_audio_badges_distinguish_from_normal_mode_a(self) -> None:
+        """回帰4(②): テスト環境の保持送信は [送信済・保持]/[コピー済・保持]、通常送信は [送信済]/[コピー済] と区別表示される"""
+        p_normal = str(self.records_dir / "20261230_170000-20261230_170005_TEST_e1111111.mesaenc")
+        p_keep = str(self.records_dir / "20261230_170500-20261230_170505_TEST_e2222222.mesaenc")
+        _create_mesaenc(p_normal, ENV_TEST, self.dek_store)
+        _create_mesaenc(p_keep, ENV_TEST, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+
+        # 1. 通常送信 -> [送信済] -> コピー後 [コピー済]
+        app._on_transmission_finished(
+            result=self._ok_result("S) normal test"),
+            snapshot_target_path=p_normal,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        norm_item = [x for x in items if "e1111111" in x][0]
+        self.assertTrue(norm_item.startswith("[送信済]"))
+        self.assertFalse(norm_item.startswith("[送信済・保持]"))
+
+        app._on_copy_soap()
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        norm_item = [x for x in items if "e1111111" in x][0]
+        self.assertTrue(norm_item.startswith("[コピー済]"))
+        self.assertFalse(norm_item.startswith("[コピー済・保持]"))
+
+        # 2. 保持送信 (keep_audio) -> [送信済・保持] -> コピー後 [コピー済・保持] -> 再編集後 [送信済・保持]
+        app._on_transmission_finished(
+            result=self._ok_result("S) keep test"),
+            snapshot_target_path=p_keep,
+            snapshot_send_mode="keep_audio",
+            snapshot_is_external=False,
+            snapshot_env="TEST",
+        )
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        keep_item = [x for x in items if "e2222222" in x][0]
+        self.assertTrue(keep_item.startswith("[送信済・保持]"))
+
+        app._on_copy_soap()
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        keep_item = [x for x in items if "e2222222" in x][0]
+        self.assertTrue(keep_item.startswith("[コピー済・保持]"))
+
+        # コピー後の手直しで [送信済・保持] に戻る（[送信済] へ化けたり二重付与されないこと）
+        app.text_result.insert("end", "\nP) 追記")
+        app._on_soap_text_modified()
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        keep_item = [x for x in items if "e2222222" in x][0]
+        self.assertTrue(keep_item.startswith("[送信済・保持]"))
+        self.assertEqual(keep_item.count("[送信済"), 1)
+
+        # refresh_records_list 後も両者の区別が維持される
+        app.refresh_records_list(trigger_select=False)
+        items = [app.listbox.get(i) for i in range(app.listbox.size())]
+        self.assertTrue([x for x in items if "e1111111" in x][0].startswith("[コピー済]"))
+        self.assertFalse([x for x in items if "e1111111" in x][0].startswith("[コピー済・保持]"))
+        self.assertTrue([x for x in items if "e2222222" in x][0].startswith("[送信済・保持]"))
+
+    def _simulate_new_recording_stop(self, app: MeSAPrototypeApp, filepath: str, env: str) -> str:
+        """起動後に新規録音→停止（_on_record_stop）して一覧先頭へ追加される実機フローを再現する。"""
+        rid = _create_mesaenc(filepath, env, self.dek_store)
+        app.is_recording = True
+        mock_result = {
+            "filepath": filepath,
+            "filename": os.path.basename(filepath),
+            "duration": 1.0,
+            "status": RecordingStatus.COMPLETED,
+        }
+        with patch.object(app.recorder, "stop_recording", return_value=mock_result):
+            app._on_record_stop()
+        return rid
+
+    def test_newly_recorded_audio_shows_sent_badge_immediately_without_refresh(self) -> None:
+        """回帰5(現象①): 起動後に新規録音→送信しても refresh_records_list なしで即 [送信済]/[送信済・保持] が表示される"""
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        self.assertEqual(app.listbox.size(), 0)
+        self.assertEqual(len(app._listbox_paths), 0)
+
+        # 1. 新規本番録音 -> 通常送信 -> 再走査なしで即 [送信済] が付く
+        p_prod = str(self.records_dir / "20261230_180000-20261230_180005_PROD_f1111111.mesaenc")
+        self._simulate_new_recording_stop(app, p_prod, ENV_PROD)
+        self.assertEqual(app.listbox.size(), 1)
+        self.assertEqual(len(app._listbox_paths), 1)
+        self.assertEqual(os.path.abspath(app._listbox_paths[0]), os.path.abspath(p_prod))
+
+        with patch.object(app, "refresh_records_list") as mock_refresh:
+            app._on_transmission_finished(
+                result=self._ok_result("S) 本番VertexAI新規録音"),
+                snapshot_target_path=p_prod,
+                snapshot_send_mode="normal",
+                snapshot_is_external=False,
+                snapshot_env="PRODUCTION",
+            )
+            mock_refresh.assert_not_called()
+        self.assertTrue(app.listbox.get(0).startswith("[送信済]"))
+        self.assertIn("f1111111", app.listbox.get(0))
+
+        # 2. 新規テスト録音 -> keep_audio 送信 -> 再走査なしで即 [送信済・保持] が付く
+        p_keep = str(self.records_dir / "20261230_180500-20261230_180505_TEST_f2222222.mesaenc")
+        self._simulate_new_recording_stop(app, p_keep, ENV_TEST)
+        self.assertEqual(app.listbox.size(), 2)
+        self.assertEqual(len(app._listbox_paths), 2)
+
+        with patch.object(app, "refresh_records_list") as mock_refresh:
+            app._on_transmission_finished(
+                result=self._ok_result("S) テスト保持新規録音"),
+                snapshot_target_path=p_keep,
+                snapshot_send_mode="keep_audio",
+                snapshot_is_external=False,
+                snapshot_env="TEST",
+            )
+            mock_refresh.assert_not_called()
+        self.assertTrue(app.listbox.get(0).startswith("[送信済・保持]"))
+        self.assertIn("f2222222", app.listbox.get(0))
+        self.assertTrue(app.listbox.get(1).startswith("[送信済]"))
+        self.assertIn("f1111111", app.listbox.get(1))
+
+    def test_editing_copied_soap_after_new_recording_never_badges_unsent_recording(self) -> None:
+        """回帰6(現象③重大): コピー済み録音A表示中に新規録音Uを追加し、U選択状態でAのSOAPを編集・コピーしてもUに誤バッジが付かない"""
+        p_a = str(self.records_dir / "20261230_181000-20261230_181005_PROD_f3333333.mesaenc")
+        _create_mesaenc(p_a, ENV_PROD, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app._on_transmission_finished(
+            result=self._ok_result("[00:02]\t咳と痰あり", ts_map={"[00:02]": 2.0}),
+            snapshot_target_path=p_a,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="PRODUCTION",
+        )
+        app._on_copy_soap()
+        self.assertTrue(app.listbox.get(0).startswith("[コピー済]"))
+
+        # 新規未送信録音 U を追加（index 0 = U, index 1 = A になる）
+        p_u = str(self.records_dir / "20261230_181500-20261230_181505_PROD_f4444444.mesaenc")
+        self._simulate_new_recording_stop(app, p_u, ENV_PROD)
+        self.assertEqual(app.listbox.size(), 2)
+        self.assertIn("f4444444", app.listbox.get(0))
+        self.assertIn("f3333333", app.listbox.get(1))
+        self.assertEqual(app._displayed_soap_filepath, os.path.abspath(p_a))
+
+        # U (index 0) を選択した状態で A の SOAP を編集 -> U には絶対にバッジが付かず、A (index 1) のみ [送信済] に戻る
+        app._select_listbox_entry_by_filepath(p_u, trigger_select=True)
+        app.text_result.insert("end", "\nP) 鎮咳薬追加")
+        app._on_soap_text_modified()
+
+        row0 = app.listbox.get(0)
+        row1 = app.listbox.get(1)
+        self.assertIn("f4444444", row0)
+        self.assertFalse(row0.startswith("[送信済]"))
+        self.assertFalse(row0.startswith("[コピー済]"))
+        self.assertIn("f3333333", row1)
+        self.assertTrue(row1.startswith("[送信済]"))
+        self.assertFalse(app.session_soap_cache.contains(p_u))
+
+        # そのままコピー -> U は未送信のまま、A (index 1) のみ [コピー済] になる
+        app._on_copy_soap()
+        row0 = app.listbox.get(0)
+        row1 = app.listbox.get(1)
+        self.assertIn("f4444444", row0)
+        self.assertFalse(row0.startswith("[送信済]"))
+        self.assertFalse(row0.startswith("[コピー済]"))
+        self.assertIn("f3333333", row1)
+        self.assertTrue(row1.startswith("[コピー済]"))
+
+        # U 選択状態から A のタイムスタンプをクリック -> A (index 1) が再生され、一覧選択も A (index 1) に戻る
+        with patch.object(app, "play_from_seconds", return_value=True) as mock_play:
+            started = app._on_timestamp_clicked("[00:02]")
+            self.assertTrue(started)
+            mock_play.assert_called_once()
+            self.assertEqual(os.path.abspath(mock_play.call_args.kwargs["filepath"]), os.path.abspath(p_a))
+        self.assertEqual(app.listbox.curselection(), (1,))
+
+        # 第2層防御確認: 万が一 _listbox_paths が1行ズレても実テキスト照合で自己修復し U を汚さない
+        app._listbox_paths.pop(0)
+        app.text_result.insert("end", "\nP) さらに追記")
+        app._on_soap_text_modified()
+        self.assertFalse(app.listbox.get(0).startswith("[送信済]"))
+        self.assertTrue(app.listbox.get(1).startswith("[送信済]"))
+        self.assertEqual(len(app._listbox_paths), 2)
+
+    def test_record_start_and_stop_preserves_unsaved_soap_without_discard_modal(self) -> None:
+        """回帰7(現象②): 未コピー SOAP 表示中に新規録音を開始・停止しても警告破棄されず SOAP が完全維持される"""
+        p1 = str(self.records_dir / "20261230_182000-20261230_182005_PROD_f5555555.mesaenc")
+        _create_mesaenc(p1, ENV_PROD, self.dek_store)
+
+        app = self._start_app(retention_mode=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT)
+        app._on_transmission_finished(
+            result=self._ok_result("S) 維持されるべき未コピーSOAP"),
+            snapshot_target_path=p1,
+            snapshot_send_mode="normal",
+            snapshot_is_external=False,
+            snapshot_env="PRODUCTION",
+        )
+        self.assertTrue(app.has_unsaved_soap)
+        self.assertIn("f5555555", app.lbl_soap_target.cget("text"))
+
+        # 未コピー SOAP がある状態で録音開始 -> 警告・削除なしで録音開始し SOAP を完全維持
+        fake_profile = MagicMock()
+        fake_profile.api_verification_status = "verified"
+        with patch.object(app, "_check_recording_readiness", return_value=(True, "", "", "")), \
+                patch.object(app, "get_active_profile", return_value=fake_profile), \
+                patch.object(app.recorder, "start_recording", return_value=True), \
+                patch.object(app, "_update_timer"), \
+                patch.object(app, "_poll_vu_queue"), \
+                patch.object(main.ctk_messagebox, "ask_yes_no") as mock_ask:
+            app._on_record_start()
+            mock_ask.assert_not_called()
+
+        self.assertTrue(app.is_recording)
+        self.assertTrue(app.has_unsaved_soap)
+        self.assertIn("維持されるべき未コピーSOAP", app.text_result.get("1.0", "end-1c"))
+        self.assertEqual(app._displayed_soap_filepath, os.path.abspath(p1))
+        self.assertIn("f5555555", app.lbl_soap_target.cget("text"))
+
+        # そのまま録音停止して新規録音 p2 を追加しても、右ペインの p1 SOAP は切り替わらず維持される
+        p2 = str(self.records_dir / "20261230_182500-20261230_182505_PROD_f6666666.mesaenc")
+        with patch.object(main.ctk_messagebox, "ask_yes_no") as mock_ask:
+            self._simulate_new_recording_stop(app, p2, ENV_PROD)
+            mock_ask.assert_not_called()
+
+        self.assertFalse(app.is_recording)
+        self.assertTrue(app.has_unsaved_soap)
+        self.assertIn("維持されるべき未コピーSOAP", app.text_result.get("1.0", "end-1c"))
+        self.assertEqual(app._displayed_soap_filepath, os.path.abspath(p1))
+        self.assertIn("f6666666", app.listbox.get(0))
+        self.assertTrue(app.listbox.get(1).startswith("[送信済]"))
+        self.assertIn("f5555555", app.listbox.get(1))
 
 
 if __name__ == "__main__":
