@@ -99,6 +99,7 @@ from app_paths import (
     get_app_display_name,
 )
 from ime_helper import setup_ime_font
+from text_edit_helper import setup_text_editing
 from version import APP_VERSION
 from key_vault_manager import (
     KeyringVaultManager,
@@ -2363,9 +2364,17 @@ class MeSAPrototypeApp(ctk.CTk):
             border_color=ui_theme.BORDER_SLATE,
             border_width=2,
             corner_radius=4,
+            undo=True,
+            autoseparators=True,
+            maxundo=100,
         )
         self.text_result.grid(row=1, column=0, sticky="nsew", padx=0, pady=(0, 6))
         setup_ime_font(self.text_result)
+        self._soap_text_edit_ctrl = setup_text_editing(
+            self.text_result,
+            enable_undo=True,
+            on_text_modified=self._on_soap_text_modified,
+        )
         self.text_result._textbox.bind("<KeyRelease>", self._on_soap_text_key_release, add="+")
 
         # 免責事項表示エリア (アイコンと2行テキストを分離して縦横アライメントを確保)
@@ -2716,7 +2725,29 @@ class MeSAPrototypeApp(ctk.CTk):
                         self.text_result._textbox.tag_add("credo_acrostic", pos, f"{pos}+1c")
             except Exception:
                 pass
+            self._reset_soap_undo_stack()
             self.has_unsaved_soap = False
+
+    def _reset_soap_undo_stack(self) -> None:
+        """プログラムによる SOAP テキスト差し替え後に Undo 履歴を初期化（別患者の旧 SOAP 復元を防止）。"""
+        if not hasattr(self, "text_result") or self.text_result is None:
+            return
+        try:
+            self.text_result._textbox.edit_reset()
+        except Exception:
+            pass
+
+    def _on_soap_text_modified(self) -> None:
+        """右クリック貼り付け・切り取り・Undo/Redo 等での編集後に未コピー状態とハイライトを更新する。"""
+        if getattr(self, "_is_closing", False):
+            return
+        try:
+            content = self.text_result.get("1.0", "end-1c")
+            if content.strip() and content.strip() != INITIAL_CREDO_TEXT.strip():
+                self.has_unsaved_soap = True
+        except Exception:
+            pass
+        self._on_soap_text_key_release()
 
     def _on_soap_text_key_release(self, _event=None):
         """医師による SOAP テキスト編集後にデバウンス付きで要確認ハイライトを再適用する"""
@@ -4057,6 +4088,7 @@ class MeSAPrototypeApp(ctk.CTk):
             top.destroy()
             self.has_unsaved_soap = False
             self.text_result.delete("1.0", "end")
+            self._reset_soap_undo_stack()
             self._apply_soap_highlights()
             if on_continue_callback:
                 on_continue_callback()
@@ -6349,6 +6381,7 @@ class MeSAPrototypeApp(ctk.CTk):
             try:
                 self.text_result.delete("1.0", "end")
                 self.text_result.insert("1.0", display_text)
+                self._reset_soap_undo_stack()
                 self.has_unsaved_soap = True
                 gui_insert_success = True
             except Exception as e:

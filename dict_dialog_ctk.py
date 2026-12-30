@@ -24,6 +24,7 @@ from config_manager import ConfigManager
 from app_logger import setup_logger, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
+from text_edit_helper import setup_text_editing
 import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
@@ -174,7 +175,12 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         )
         self.text_instruction.pack(fill="x", pady=(0, 8))
         self.text_instruction.insert("1.0", self.dict_instruction)
+        try:
+            self.text_instruction._textbox.edit_reset()
+        except Exception:
+            pass
         setup_ime_font(self.text_instruction)
+        setup_text_editing(self.text_instruction, enable_undo=True)
 
         # 3. 最下部フッターボタン行 (side="bottom" で最下部に吸着配置)
         footer = ctk.CTkFrame(container, fg_color="transparent")
@@ -353,6 +359,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         )
         self.entry_canonical.grid(row=2, column=0, columnspan=2, padx=12, pady=(0, 4), sticky="ew")
         setup_ime_font(self.entry_canonical)
+        setup_text_editing(self.entry_canonical)
 
         # よみかた (ひらがな)
         self.lbl_field_readings = ctk.CTkLabel(
@@ -374,6 +381,7 @@ class DictionarySettingsDialog(ctk.CTkToplevel):
         )
         self.entry_readings.grid(row=4, column=0, columnspan=2, padx=12, pady=(0, 4), sticky="ew")
         setup_ime_font(self.entry_readings)
+        setup_text_editing(self.entry_readings)
 
         # 分類
         self.lbl_field_category = ctk.CTkLabel(
