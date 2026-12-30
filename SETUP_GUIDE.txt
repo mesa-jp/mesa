@@ -2,9 +2,9 @@
   MeSA (Medical SOAP Assistant) セットアップ手順書 (Open Beta 版)
 ======================================================================
 文書ID: MESA-GUIDE-SETUP-001
-版数  : 第3.4.0版 (Open Beta 適用版)
-更新日: 2026-12-29
-対象  : Medical SOAP Assistant (MeSA) v2.5.0-beta.1 (Windows 64-bit)
+版数  : 第3.5.0版 (Open Beta 適用版)
+更新日: 2026-12-30
+対象  : Medical SOAP Assistant (MeSA) v2.6.0-beta.1 (Windows 64-bit)
 
 本書は、MeSA を PC へ導入し、外部 AI サービス（AmiVoice Cloud Platform＋
 Amazon Bedrock、Google AI Studio、または Google Cloud Vertex AI）との

@@ -1,8 +1,8 @@
 # MeSA (Medical SOAP Assistant)
 
-- **対象バージョン**: MeSA `v2.5.0-beta.1`（Open Beta 版 / Windows 64-bit デスクトップアプリケーション）
+- **対象バージョン**: MeSA `v2.6.0-beta.1`（Open Beta 版 / Windows 64-bit デスクトップアプリケーション）
 - **ライセンス**: MIT License（[`LICENSE.txt`](LICENSE.txt)）
-- **最終更新日**: 2026年12月29日
+- **最終更新日**: 2026年12月30日
 
 > [!IMPORTANT]
 > **ご利用前に必ずご確認ください**
