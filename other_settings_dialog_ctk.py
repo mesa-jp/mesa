@@ -103,7 +103,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self._copy_reset_after_id: Optional[str] = None
 
         self.title("その他設定・情報")
-        self.geometry("620x616")
+        self.geometry("620x698")
         self.resizable(False, False)
         self.configure(fg_color=ui_theme.BG_WINDOW)
         self.transient(parent)
@@ -124,6 +124,9 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.var_layout = ctk.StringVar(value=str(prefs["minigui_layout"]))
         self.var_appearance = ctk.StringVar(
             value=ui_theme.normalize_appearance_mode(prefs.get("appearance_mode", ui_theme.DEFAULT_APPEARANCE_MODE))
+        )
+        self.var_retention_mode = ctk.StringVar(
+            value=str(prefs.get("audio_retention_mode", ConfigManager.DEFAULT_AUDIO_RETENTION_MODE))
         )
 
         self._build_ui()
@@ -342,6 +345,31 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         )
         self.rb_horizontal.pack(side="left")
 
+        # 3.5. Post-send audio retention mode (Step 2C)
+        card_ret = self._make_card(
+            wrapper,
+            "送信後の音声の扱い",
+            header_note="※ 次回の新規送信から適用（一時保持中の音声は通常終了時に自動削除）",
+        )
+        self.rb_ret_keep = ctk.CTkRadioButton(
+            card_ret,
+            text="一時保持して聞き直す（推奨・通常終了時に暗号化音声と復号鍵を自動削除）",
+            variable=self.var_retention_mode,
+            value="keep_until_confirm_or_exit",
+            font=_app_font(size=12),
+            text_color=ui_theme.TEXT_PRIMARY,
+        )
+        self.rb_ret_keep.pack(anchor="w", padx=12, pady=(2, 4))
+        self.rb_ret_delete = ctk.CTkRadioButton(
+            card_ret,
+            text="SOAP 表示直後に即時削除する（従来どおり・聞き直し不可）",
+            variable=self.var_retention_mode,
+            value="delete_on_soap_receipt",
+            font=_app_font(size=12),
+            text_color=ui_theme.TEXT_PRIMARY,
+        )
+        self.rb_ret_delete.pack(anchor="w", padx=12, pady=(0, 8))
+
         # 4. Settings backup (no duplicate API-key-free label in title)
         card_backup = self._make_card(wrapper, "設定のエクスポート／インポート")
         ctk.CTkLabel(
@@ -489,6 +517,7 @@ class OtherSettingsDialog(ctk.CTkToplevel):
                 minigui_topmost=bool(self.var_topmost.get()),
                 minigui_layout=str(self.var_layout.get()),
                 appearance_mode=str(self.var_appearance.get()),
+                audio_retention_mode=str(self.var_retention_mode.get()),
             )
         except Exception as e:
             messagebox.show_error(
@@ -578,6 +607,9 @@ class OtherSettingsDialog(ctk.CTkToplevel):
         self.var_topmost.set(bool(prefs["minigui_topmost"]))
         self.var_layout.set(str(prefs["minigui_layout"]))
         self.var_appearance.set(ui_theme.normalize_appearance_mode(prefs.get("appearance_mode")))
+        self.var_retention_mode.set(
+            str(prefs.get("audio_retention_mode", ConfigManager.DEFAULT_AUDIO_RETENTION_MODE))
+        )
 
         if self._on_backup_imported is not None:
             updated_results = self._on_backup_imported(applied)
