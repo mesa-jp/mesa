@@ -118,14 +118,21 @@ class TestTextEditHelper(unittest.TestCase):
         self.assertTrue(ctrl.copy())
         self.assertEqual(self._get_clip(), "咳嗽が3日前から持続")
 
-    def test_alt_ctrl_combination_is_not_hijacked(self):
-        """Ctrl+Alt+C 等の Alt 併用キーは横取りせず None を返すこと。"""
+    def test_alt_ctrl_combination_is_not_hijacked_and_numlock_still_works(self):
+        """Ctrl+Alt+C は横取りせず None を返し、Windows の NumLock ON (0x0008) では Ctrl+C が正常動作すること。"""
         tb = ctk.CTkTextbox(self.root)
         tb.pack()
         self.addCleanup(tb.destroy)
         ctrl = setup_text_editing(tb, enable_undo=True)
+        tb.insert("1.0", "NumLockテスト")
+        ctrl.select_all()
+        # Alt (0x20000) 併用は横取りしない
         self.assertIsNone(ctrl._on_key_press(_fake_key_event(keycode=VK_C, keysym="c", state=0x0004 | 0x20000)))
-        self.assertIsNone(ctrl._on_key_press(_fake_key_event(keycode=VK_V, keysym="v", state=0x0004 | 0x0008)))
+        # Windows では 0x0008 は NumLock ビットのため、Ctrl+C が正常に発火すること
+        self._set_clip("old")
+        res = ctrl._on_key_press(_fake_key_event(keycode=VK_C, keysym="??", state=0x0004 | 0x0008))
+        self.assertEqual(res, "break")
+        self.assertEqual(self._get_clip(), "NumLockテスト")
 
     def test_masked_api_key_entry_blocks_copy_and_cut_but_allows_single_line_paste(self):
         entry = ctk.CTkEntry(self.root, show="*", placeholder_text="APIキーを入力")

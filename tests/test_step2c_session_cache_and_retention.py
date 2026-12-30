@@ -267,7 +267,7 @@ class TestMainStep2CSessionIntegration(unittest.TestCase):
 
         # 1. p1 送信成功 -> モード A のためファイル＆DEK は保持され、[送信済] と対象ラベルが付く
         app._on_transmission_finished(
-            result=self._ok_result("[00:05] | \t咳が3日前から持続", ts_map={"00:05": 5.0}),
+            result=self._ok_result("[00:05]\t咳が3日前から持続", ts_map={"[00:05]": 5.0}),
             snapshot_target_path=p1,
             snapshot_send_mode="normal",
             snapshot_is_external=False,

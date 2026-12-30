@@ -98,6 +98,7 @@ class TestUiThemeCore(unittest.TestCase):
             ("terms quote_warn text on bg", ui_theme.MD_QUOTE_WARN_FG, ui_theme.MD_QUOTE_WARN_BG),
             ("SOAP unclear paren highlight", ui_theme.SOAP_UNCLEAR_PAREN_FG, ui_theme.SOAP_UNCLEAR_PAREN_BG),
             ("SOAP unclear keyword highlight", ui_theme.SOAP_UNCLEAR_KW_FG, ui_theme.SOAP_UNCLEAR_KW_BG),
+            ("SOAP timestamp link on dark input", ui_theme.SOAP_TIMESTAMP_LINK, ui_theme.BG_INPUT),
             ("REC unavailable btn text on bg", ui_theme.REC_BTN_UNAVAILABLE_TEXT, ui_theme.REC_BTN_UNAVAILABLE_BG),
             ("Plan B primary btn dark", ui_theme.BTN_PRIMARY_TEXT, ui_theme.BTN_PRIMARY_BG),
             ("Plan B success btn dark", ui_theme.BTN_SUCCESS_TEXT, ui_theme.BTN_SUCCESS_BG),

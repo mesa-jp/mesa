@@ -336,6 +336,8 @@ SOAP_UNCLEAR_PAREN_BG: Tuple[str, str] = ("#ffe082", "#5c3d06")
 SOAP_UNCLEAR_PAREN_FG: Tuple[str, str] = ("#b71c1c", "#fde047")
 SOAP_UNCLEAR_KW_BG: Tuple[str, str] = ("#fff3cd", "#3f2e0d")
 SOAP_UNCLEAR_KW_FG: Tuple[str, str] = ("#bf360c", "#fdba74")
+SOAP_TIMESTAMP_LINK: Tuple[str, str] = ("#0f766e", "#5eead4")
+SOAP_TIMESTAMP_SEP: Tuple[str, str] = ("#cbd5e1", "#334155")
 
 # ======================================================================
 # 7. Terms Markdown Tags (terms_consent.py)

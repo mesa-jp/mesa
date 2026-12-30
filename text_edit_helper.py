@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import sys
 import tkinter as tk
 from typing import Any, Callable, Optional
 
@@ -32,7 +33,9 @@ VK_Z = 90
 
 _CTRL_MASK = 0x0004
 _SHIFT_MASK = 0x0001
-_ALT_MASKS = 0x0008 | 0x20000
+# Windows の Tcl/Tk では 0x0008 (Mod1Mask) は NumLock であり、Alt は 0x20000 (ALT_MASK) のみ。
+# 0x0008 を Alt 扱いすると NumLock ON 時に全ショートカットが無効化されるため OS 別に厳密定義する。
+_ALT_MASKS = 0x20000 if sys.platform == "win32" else (0x0008 | 0x20000)
 
 
 def resolve_inner_text_widget(widget: Any) -> Any:
@@ -116,6 +119,9 @@ class TextEditingController:
         enable_undo: Optional[bool] = None,
         enable_context_menu: bool = True,
         copy_transform: Optional[Callable[[str], str]] = None,
+        transform_on_cut: bool = False,
+        before_cut: Optional[Callable[[], None]] = None,
+        before_paste: Optional[Callable[[], None]] = None,
         on_text_modified: Optional[Callable[[], None]] = None,
     ) -> None:
         self.widget = widget
@@ -123,6 +129,9 @@ class TextEditingController:
         self.allow_copy = bool(allow_copy)
         self.enable_context_menu = bool(enable_context_menu)
         self.copy_transform = copy_transform
+        self.transform_on_cut = bool(transform_on_cut)
+        self.before_cut = before_cut
+        self.before_paste = before_paste
         self.on_text_modified = on_text_modified
         self._context_menu: Optional[tk.Menu] = None
 
@@ -196,13 +205,13 @@ class TextEditingController:
             return False
         return False
 
-    def copy(self) -> bool:
+    def copy(self, *, apply_transform: bool = True) -> bool:
         if is_masked_secret_widget(self.widget, self.target, allow_copy=self.allow_copy):
             return False
         selected = self._get_selected_text()
         if selected is None or selected == "":
             return False
-        if callable(self.copy_transform):
+        if apply_transform and callable(self.copy_transform):
             try:
                 selected = str(self.copy_transform(selected))
             except Exception:
@@ -219,7 +228,12 @@ class TextEditingController:
             return False
         if is_masked_secret_widget(self.widget, self.target, allow_copy=self.allow_copy):
             return False
-        if not self.copy():
+        if callable(self.before_cut):
+            try:
+                self.before_cut()
+            except Exception:
+                pass
+        if not self.copy(apply_transform=self.transform_on_cut):
             return False
         try:
             if isinstance(self.target, tk.Text):
@@ -249,6 +263,11 @@ class TextEditingController:
             return False
 
         _deactivate_placeholder_if_needed(self.widget, self.target)
+        if callable(self.before_paste):
+            try:
+                self.before_paste()
+            except Exception:
+                pass
 
         try:
             if isinstance(self.target, tk.Text):
@@ -476,6 +495,9 @@ def setup_text_editing(
     enable_undo: Optional[bool] = None,
     enable_context_menu: bool = True,
     copy_transform: Optional[Callable[[str], str]] = None,
+    transform_on_cut: bool = False,
+    before_cut: Optional[Callable[[], None]] = None,
+    before_paste: Optional[Callable[[], None]] = None,
     on_text_modified: Optional[Callable[[], None]] = None,
 ) -> Optional[TextEditingController]:
     """対象ウィジェットへ日本語 IME ON 対応ショートカットおよび右クリックメニューを付与する（冪等）。"""
@@ -486,8 +508,13 @@ def setup_text_editing(
     existing = getattr(target, "_mesa_text_edit_controller", None)
     if isinstance(existing, TextEditingController):
         existing.allow_copy = bool(allow_copy)
+        existing.transform_on_cut = bool(transform_on_cut)
         if copy_transform is not None:
             existing.copy_transform = copy_transform
+        if before_cut is not None:
+            existing.before_cut = before_cut
+        if before_paste is not None:
+            existing.before_paste = before_paste
         if on_text_modified is not None:
             existing.on_text_modified = on_text_modified
         if isinstance(target, tk.Text) and enable_undo:
@@ -503,6 +530,9 @@ def setup_text_editing(
         enable_undo=enable_undo,
         enable_context_menu=enable_context_menu,
         copy_transform=copy_transform,
+        transform_on_cut=transform_on_cut,
+        before_cut=before_cut,
+        before_paste=before_paste,
         on_text_modified=on_text_modified,
     )
     try:
