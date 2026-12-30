@@ -48,6 +48,17 @@ class ProviderApiError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class UtteranceSegment:
+    """STT ステージで抽出されたタイムスタンプ付き発話セグメント（Step 2B）。"""
+
+    index: int
+    text: str
+    start_ms: Optional[int] = None
+    end_ms: Optional[int] = None
+    speaker: str = ""
+
+
+@dataclass(frozen=True)
 class SttResult:
     """音声文字起こし（STT）ステージの統一結果。"""
 
@@ -59,6 +70,7 @@ class SttResult:
     engine: str = ""
     provider: str = ""
     elapsed_sec: float = 0.0
+    segments: tuple[UtteranceSegment, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -91,6 +103,7 @@ class SoapGenerationRequest:
     catalog_data: Optional[dict[str, Any]] = None
     catalog_status: Optional[str] = None
     progress_callback: Optional[ProgressCallback] = None
+    enable_timestamps: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
 

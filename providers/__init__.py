@@ -25,6 +25,7 @@ from providers.base import (
     SoapProvider,
     SttProvider,
     SttResult,
+    UtteranceSegment,
 )
 from providers.bedrock_llm import (
     BEDROCK_ALLOWED_REGIONS,
@@ -40,6 +41,15 @@ from providers.credentials import (
 from providers.gemini_provider import (
     GeminiSoapProvider,
     run_gemini_audio_inference,
+)
+from providers.timestamp_mapper import (
+    TimestampMappingResult,
+    build_timestamp_prompt_instruction,
+    format_ms_to_timestamp,
+    format_numbered_transcript,
+    has_usable_timestamps,
+    map_utterance_refs_to_timestamps,
+    strip_timestamps_for_clipboard,
 )
 from providers.two_stage import (
     TwoStageSoapProvider,
@@ -67,13 +77,21 @@ __all__ = [
     "SoapProvider",
     "SttProvider",
     "SttResult",
+    "TimestampMappingResult",
     "TwoStageSoapProvider",
+    "UtteranceSegment",
     "adapt_system_instruction_for_transcript",
     "adapt_user_prompt_for_transcript",
     "build_amivoice_multipart_body",
+    "build_timestamp_prompt_instruction",
     "classify_amivoice_http_error",
     "classify_bedrock_http_error",
     "convert_dictionary_to_profile_words",
     "format_amivoice_transcript",
+    "format_ms_to_timestamp",
+    "format_numbered_transcript",
+    "has_usable_timestamps",
+    "map_utterance_refs_to_timestamps",
     "run_gemini_audio_inference",
+    "strip_timestamps_for_clipboard",
 ]

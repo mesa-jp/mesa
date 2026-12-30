@@ -89,6 +89,10 @@ from terms_consent import TermsConsentDialog
 from single_instance import SingleInstanceLocker
 from app_logger import PrivacySanitizingFilter, setup_logger, get_safe_error_summary
 from providers.credentials import CredentialSlot, ProfileCredentialStore
+from providers.timestamp_mapper import (
+    RE_DISPLAY_TS_LINE,
+    strip_timestamps_for_clipboard,
+)
 from app_paths import (
     get_keyring_service_name,
     get_config_dir,
@@ -99,6 +103,7 @@ from app_paths import (
     get_app_display_name,
 )
 from ime_helper import setup_ime_font
+from text_edit_helper import setup_text_editing
 from version import APP_VERSION
 from key_vault_manager import (
     KeyringVaultManager,
@@ -112,6 +117,13 @@ from audio_retention_policy import (
     AudioRetentionPolicy,
     DeletionOutcome,
     delete_recording_with_dek,
+)
+from session_soap_cache import (
+    STATUS_COPIED,
+    STATUS_SENT,
+    SessionSoapCache,
+    SessionSoapEntry,
+    normalize_cache_key,
 )
 from encrypted_audio_container import (
     ContainerStatus,
@@ -400,6 +412,7 @@ class MeSAPrototypeApp(ctk.CTk):
         single_instance_locker: SingleInstanceLocker = None,
         require_terms_consent: Optional[bool] = None,
         dek_store: Optional[RecordingKeyStore] = None,
+        retention_mode: Optional[Union[str, AudioRetentionMode]] = None,
     ):
         super().__init__()
 
@@ -442,6 +455,13 @@ class MeSAPrototypeApp(ctk.CTk):
         else:
             self.dek_store = WindowsKeyringDekStore(get_keyring_service_name())
         self.retention_policy = AudioRetentionPolicy(AudioRetentionMode.DELETE_ON_SOAP_RECEIPT)
+        self.session_soap_cache = SessionSoapCache()
+        self._displayed_soap_filepath: Optional[str] = None
+        self._external_soap_filepath: Optional[str] = None
+        self._external_soap_timestamp_map: dict[str, float] = {}
+        self._last_selected_record_path: Optional[str] = None
+        self._suppress_listbox_select: bool = False
+        self._listbox_paths: list[str] = []
 
         # 録音マネージャー（必ず key_store を渡し、オンザフライ .mesaenc 暗号化録音へ固定）
         self.recorder = AudioRecorder(
@@ -545,9 +565,12 @@ class MeSAPrototypeApp(ctk.CTk):
         except Exception:
             self.config_manager = None
 
-        # 2.2 外観テーマの起動時適用 (利用規約ダイアログおよびウィジェット生成前に実施)
+        # 2.2 外観テーマおよび送信後音声保持ポリシーの起動時適用
         self._current_appearance_mode = self._resolve_startup_appearance_mode()
         self._current_appearance_mode = ui_theme.apply_appearance_mode(self._current_appearance_mode)
+        self.retention_policy = AudioRetentionPolicy(
+            self._resolve_startup_audio_retention_mode(explicit_mode=retention_mode)
+        )
 
         # 2.5 初回起動・規約改訂時の利用規約同意確認 (OB-UI-02 / Fail-Closed)
         if self._should_check_terms_on_startup:
@@ -2335,7 +2358,9 @@ class MeSAPrototypeApp(ctk.CTk):
 
         right_hdr = ctk.CTkFrame(right, fg_color="transparent")
         right_hdr.grid(row=0, column=0, padx=2, pady=(0, 6), sticky="ew")
-        right_hdr.grid_columnconfigure(0, weight=1)
+        right_hdr.grid_columnconfigure(0, weight=0)
+        right_hdr.grid_columnconfigure(1, weight=1)
+        right_hdr.grid_columnconfigure(2, weight=0)
 
         ctk.CTkLabel(
             right_hdr,
@@ -2345,6 +2370,16 @@ class MeSAPrototypeApp(ctk.CTk):
             anchor="w",
         ).grid(row=0, column=0, sticky="w")
 
+        self.lbl_soap_target = ctk.CTkLabel(
+            right_hdr,
+            text="",
+            font=app_font(size=11),
+            text_color=ui_theme.TEXT_SECONDARY,
+            anchor="w",
+            wraplength=0,
+        )
+        self.lbl_soap_target.grid(row=0, column=1, sticky="ew", padx=(6, 6))
+
         self.lbl_unclear_badge = ctk.CTkLabel(
             right_hdr,
             text="",
@@ -2352,21 +2387,48 @@ class MeSAPrototypeApp(ctk.CTk):
             text_color=ui_theme.TEXT_ERROR_DEEP,
             anchor="e",
         )
-        self.lbl_unclear_badge.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.lbl_unclear_badge.grid(row=0, column=2, sticky="e", padx=(4, 0))
 
         self.text_result = ctk.CTkTextbox(
             right,
-            wrap="word",
+            wrap="char",
             font=app_font(size=13, weight="normal"),
             fg_color=ui_theme.BG_INPUT,
             text_color=ui_theme.TEXT_PRIMARY,
             border_color=ui_theme.BORDER_SLATE,
             border_width=2,
             corner_radius=4,
+            undo=True,
+            autoseparators=True,
+            maxundo=100,
         )
         self.text_result.grid(row=1, column=0, sticky="nsew", padx=0, pady=(0, 6))
         setup_ime_font(self.text_result)
-        self.text_result._textbox.bind("<KeyRelease>", self._on_soap_text_key_release, add="+")
+        self._soap_text_edit_ctrl = setup_text_editing(
+            self.text_result,
+            enable_undo=True,
+            copy_transform=strip_timestamps_for_clipboard,
+            transform_on_cut=False,
+            before_cut=self._prepare_soap_before_cut,
+            before_paste=self._prepare_soap_before_paste,
+            on_text_modified=self._on_soap_text_modified,
+        )
+        self._ts_press_info: Optional[tuple[int, int, str]] = None
+        tb = self.text_result._textbox
+        # タイムスタンプ欄と本文欄の境界へ表示する 1px ノート風縦罫線オーバーレイ（タイムスタンプなし時は非表示）
+        self._ts_margin_rule = tk.Frame(
+            tb,
+            width=1,
+            bd=0,
+            highlightthickness=0,
+            bg=ui_theme.resolve_color(ui_theme.SOAP_TIMESTAMP_SEP),
+        )
+        tb.bind("<KeyPress>", self._on_soap_key_press, add="+")
+        tb.bind("<KeyRelease>", self._on_soap_text_key_release, add="+")
+        tb.bind("<ButtonPress-1>", self._on_soap_mouse_press, add="+")
+        tb.bind("<ButtonRelease-1>", self._on_soap_mouse_release, add="+")
+        tb.tag_bind("ts_link", "<Enter>", self._on_ts_link_enter)
+        tb.tag_bind("ts_link", "<Leave>", self._on_ts_link_leave)
 
         # 免責事項表示エリア (アイコンと2行テキストを分離して縦横アライメントを確保)
         self.disclaimer_frame = ctk.CTkFrame(right, fg_color="transparent")
@@ -2511,11 +2573,259 @@ class MeSAPrototypeApp(ctk.CTk):
             display_str = f"{prefix}{env_label}{legacy_suffix}[{dur_str}] {fname}"
             return display_str, fg_color
 
-    def refresh_records_list(self):
+    def _format_short_target_label(self, filepath: Optional[str], *, is_external: bool = False) -> str:
+        """右ペイン上部の対象録音ラベル用の短い表示文字列を生成する（同一行収容・狭い幅対応）。"""
+        if not filepath:
+            return ""
+        fname = os.path.basename(filepath)
+        if is_external:
+            return f"外部: {fname}"
+        m = STANDARD_WAV_PATTERN.match(fname)
+        if m:
+            _y1, mo1, d1, h1, mi1, _s1, _y2, _mo2, _d2, _h2, _mi2, _s2, _env_part, hex_id = m.groups()
+            return f"{int(mo1)}/{int(d1)} {int(h1):02d}:{int(mi1):02d} ({hex_id})"
+        return fname
+
+    def _update_soap_target_label(self, label: str = "", *, max_chars: int = 26) -> None:
+        """右ペイン上部の対象録音表示ラベルを 1 行短縮表記（超過時は末尾 `…`）で更新する。"""
+        lbl = vars(self).get("lbl_soap_target")
+        if lbl is None:
+            return
+        try:
+            cleaned = (label or "").strip()
+            if not cleaned:
+                lbl.configure(text="")
+                return
+            if max_chars >= 4 and len(cleaned) > max_chars:
+                cleaned = f"{cleaned[:max_chars - 1]}…"
+            lbl.configure(text=f"対象: {cleaned}")
+        except Exception:
+            pass
+
+    def _resync_listbox_paths_from_entries(self) -> list[str]:
+        """listbox 表示テキストと _record_map から _listbox_paths を安全に再同期する。"""
+        if not hasattr(self, "listbox"):
+            return []
+        size = self.listbox.size()
+        rebuilt: list[str] = []
+        for idx in range(size):
+            text = self.listbox.get(idx)
+            rebuilt.append(self._extract_filepath_from_entry(text))
+        self._listbox_paths = rebuilt
+        return rebuilt
+
+    def _find_listbox_index_by_filepath(self, filepath: Optional[str]) -> Optional[int]:
+        """ファイルパスに一致する listbox 実インデックスを二重照合（_listbox_paths＋表示行テキスト）で特定する。"""
+        if not filepath or not hasattr(self, "listbox"):
+            return None
+        target_key = normalize_cache_key(filepath)
+        if not target_key:
+            return None
+        size = self.listbox.size()
+        paths = getattr(self, "_listbox_paths", [])
+        if len(paths) == size:
+            for idx, p in enumerate(paths):
+                if normalize_cache_key(p) == target_key:
+                    row_path = self._extract_filepath_from_entry(self.listbox.get(idx))
+                    if normalize_cache_key(row_path) == target_key:
+                        return idx
+                    break
+        # 配列長不一致または実テキスト不一致時: 全行の実テキストから安全に再照合・自己修復
+        rebuilt = self._resync_listbox_paths_from_entries()
+        for idx, p in enumerate(rebuilt):
+            if normalize_cache_key(p) == target_key:
+                return idx
+        return None
+
+    def _prepend_listbox_record(
+        self,
+        entry: str,
+        fg_color: str,
+        target_file: str,
+        fname: str,
+    ) -> None:
+        """新規録音を listbox 先頭へ追加し、_listbox_paths・_record_map・選択状態を右ペイン非切替で一括同期する。"""
+        prev_suppress = getattr(self, "_suppress_listbox_select", False)
+        self._suppress_listbox_select = True
+        try:
+            if not hasattr(self, "_record_map"):
+                self._record_map = {}
+            self._record_map[entry] = target_file
+            self._record_map[fname] = target_file
+            self.listbox.insert(0, entry)
+            self.listbox.itemconfig(0, fg=fg_color)
+            if not hasattr(self, "_listbox_paths"):
+                self._listbox_paths = []
+            if len(self._listbox_paths) == self.listbox.size() - 1:
+                self._listbox_paths.insert(0, target_file)
+            else:
+                self._resync_listbox_paths_from_entries()
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(0)
+            self.listbox.activate(0)
+            self.selected_record = entry
+            self._last_selected_record_path = target_file
+        finally:
+            self._suppress_listbox_select = prev_suppress
+
+    def _select_listbox_entry_by_filepath(
+        self,
+        filepath: Optional[str],
+        *,
+        trigger_select: bool = False,
+        allow_soap_switch: bool = True,
+    ) -> bool:
+        """指定パスの項目を録音一覧で選択状態にする（実テキスト二重照合付き）。"""
+        if not filepath or not hasattr(self, "listbox"):
+            return False
+        idx = self._find_listbox_index_by_filepath(filepath)
+        if idx is None or idx >= self.listbox.size():
+            return False
+        paths = getattr(self, "_listbox_paths", [])
+        resolved_path = paths[idx] if idx < len(paths) else filepath
+        prev_suppress = getattr(self, "_suppress_listbox_select", False)
+        if not trigger_select:
+            self._suppress_listbox_select = True
+        try:
+            self.listbox.selection_clear(0, "end")
+            self.listbox.selection_set(idx)
+            self.listbox.activate(idx)
+            self.listbox.see(idx)
+            self.selected_record = self.listbox.get(idx)
+            self._last_selected_record_path = resolved_path
+        finally:
+            self._suppress_listbox_select = prev_suppress
+        if trigger_select:
+            self._on_listbox_select(allow_soap_switch=allow_soap_switch)
+        return True
+
+    def _sync_displayed_soap_to_cache(self, *, mark_unsaved_if_changed: bool = False) -> bool:
+        """右ペインの現在テキストを紐づくセッションキャッシュへ反映する。"""
+        cache = getattr(self, "session_soap_cache", None)
+        disp_path = getattr(self, "_displayed_soap_filepath", None)
+        if cache is None or not disp_path or not hasattr(self, "text_result"):
+            return False
+        try:
+            content = self.text_result.get("1.0", "end-1c")
+        except Exception:
+            return False
+        return cache.update_text(disp_path, content, mark_unsaved_if_changed=mark_unsaved_if_changed)
+
+    def _display_session_soap_entry(self, entry: SessionSoapEntry) -> None:
+        """セッションキャッシュ内の SOAP 下書きを右ペインへ表示し、Undo 履歴を初期化する。"""
+        self.text_result.delete("1.0", "end")
+        self.text_result.insert("1.0", entry.soap_text)
+        self._reset_soap_undo_stack()
+        self._displayed_soap_filepath = entry.filepath
+        self._external_soap_filepath = None
+        self._external_soap_timestamp_map = {}
+        self.has_unsaved_soap = (entry.status != STATUS_COPIED)
+        self._update_soap_target_label(entry.display_label)
+        self._apply_soap_highlights()
+
+    @staticmethod
+    def _format_session_cache_badge(entry: Optional[SessionSoapEntry]) -> str:
+        """セッションキャッシュの状態と保持種別に応じた一覧先頭バッジを返す。"""
+        if entry is None:
+            return ""
+        if entry.is_test_keep_mode:
+            return "[コピー済・保持]" if entry.status == STATUS_COPIED else "[送信済・保持]"
+        return "[コピー済]" if entry.status == STATUS_COPIED else "[送信済]"
+
+    def _update_listbox_badge_in_place(self, filepath: Optional[str]) -> bool:
+        """ディスク再走査なしで対象録音の [送信済] / [コピー済]（保持含む）バッジのみを一覧上で即時更新する。"""
+        if not filepath or not hasattr(self, "listbox"):
+            return False
+        target_key = normalize_cache_key(filepath)
+        if not target_key:
+            return False
+        target_idx = self._find_listbox_index_by_filepath(filepath)
+        if target_idx is None or target_idx >= self.listbox.size():
+            return False
+
+        old_text = self.listbox.get(target_idx)
+        # 最終安全確認: 書き換え対象行の実ファイルパスが要求と完全一致しない場合は一切変更しない（Fail-Closed）
+        resolved_row_path = self._extract_filepath_from_entry(old_text)
+        if normalize_cache_key(resolved_row_path) != target_key:
+            return False
+        paths = getattr(self, "_listbox_paths", [])
+        canonical_path = paths[target_idx] if target_idx < len(paths) else resolved_row_path
+        try:
+            fg_col = self.listbox.itemcget(target_idx, "fg")
+        except Exception:
+            fg_col = None
+
+        base_text = old_text
+        for tag in ("[コピー済・保持]", "[送信済・保持]", "[コピー済]", "[送信済]"):
+            if base_text.startswith(tag):
+                base_text = base_text[len(tag):]
+                break
+
+        cache = getattr(self, "session_soap_cache", None)
+        cache_entry = cache.get(filepath) if cache is not None else None
+        new_prefix = self._format_session_cache_badge(cache_entry)
+        new_text = f"{new_prefix}{base_text}"
+        if new_text == old_text:
+            return True
+
+        cur_sel = self.listbox.curselection()
+        was_selected = target_idx in cur_sel
+        prev_suppress = getattr(self, "_suppress_listbox_select", False)
+        self._suppress_listbox_select = True
+        try:
+            self.listbox.delete(target_idx)
+            self.listbox.insert(target_idx, new_text)
+            if fg_col:
+                try:
+                    self.listbox.itemconfig(target_idx, fg=fg_col)
+                except Exception:
+                    pass
+            if was_selected:
+                self.listbox.selection_set(target_idx)
+                self.listbox.activate(target_idx)
+                self.selected_record = new_text
+        finally:
+            self._suppress_listbox_select = prev_suppress
+
+        if hasattr(self, "_record_map"):
+            self._record_map.pop(old_text, None)
+            self._record_map[new_text] = canonical_path
+        return True
+
+    def _sync_displayed_soap_edit_state(self, *, mark_non_cached_unsaved: bool = False) -> None:
+        """右ペイン編集時にキャッシュ内容とコピー済/未コピー状態を同期する。"""
+        if not hasattr(self, "text_result"):
+            return
+        try:
+            content = self.text_result.get("1.0", "end-1c")
+        except Exception:
+            return
+        cache = getattr(self, "session_soap_cache", None)
+        disp_path = getattr(self, "_displayed_soap_filepath", None)
+        if cache is not None and disp_path:
+            entry = cache.get(disp_path)
+            if entry is not None:
+                if entry.soap_text != content:
+                    was_copied = (entry.status == STATUS_COPIED)
+                    cache.update_text(disp_path, content, mark_unsaved_if_changed=True)
+                    self.has_unsaved_soap = True
+                    if was_copied:
+                        self._update_listbox_badge_in_place(disp_path)
+                return
+        if mark_non_cached_unsaved and content.strip() and content.strip() != INITIAL_CREDO_TEXT.strip():
+            self.has_unsaved_soap = True
+
+    def refresh_records_list(
+        self,
+        *,
+        preserve_selection_path: Optional[str] = None,
+        trigger_select: bool = True,
+    ):
         """records ディレクトリの実ファイル (`.mesaenc` および旧 `.wav`) を走査して一覧を同期"""
         self.listbox.delete(0, "end")
         self._record_map = {}
         self._record_duration_map = {}
+        self._listbox_paths = []
         found_files = []
         if os.path.exists(self.records_dir):
             try:
@@ -2655,17 +2965,25 @@ class MeSAPrototypeApp(ctk.CTk):
                         env_tag = self.detect_env_from_filename(full_path, records_dir=self.records_dir)
 
             self._record_duration_map[full_path] = dur_sec
+            cache_entry = (
+                self.session_soap_cache.get(full_path)
+                if hasattr(self, "session_soap_cache") and self.session_soap_cache is not None
+                else None
+            )
+            session_prefix = self._format_session_cache_badge(cache_entry)
+            combined_prefix = f"{session_prefix}{status_prefix}"
             display_str, col = self._format_record_item(
                 fname,
                 env_tag,
                 dur_sec,
                 is_recovered=(status_prefix != ""),
-                status_prefix=status_prefix,
+                status_prefix=combined_prefix,
                 prov_status=prov_status,
                 is_legacy_wav=is_legacy_wav,
             )
             self.listbox.insert("end", display_str)
             self.listbox.itemconfig(idx, fg=col)
+            self._listbox_paths.append(full_path)
             self._record_map[display_str] = full_path
             self._record_map[fname] = full_path
             if env_tag == "PROD":
@@ -2678,10 +2996,27 @@ class MeSAPrototypeApp(ctk.CTk):
         self._sync_mini_gui()
 
         if self.listbox.size() > 0:
-            self.listbox.selection_set(0)
-            self._on_listbox_select()
+            if preserve_selection_path and self._select_listbox_entry_by_filepath(
+                preserve_selection_path,
+                trigger_select=trigger_select,
+                allow_soap_switch=False,
+            ):
+                pass
+            elif trigger_select:
+                self.listbox.selection_set(0)
+                self._on_listbox_select(allow_soap_switch=False)
+            else:
+                prev_suppress = getattr(self, "_suppress_listbox_select", False)
+                self._suppress_listbox_select = True
+                try:
+                    self.listbox.selection_set(0)
+                    self.selected_record = self.listbox.get(0)
+                    self._last_selected_record_path = self._listbox_paths[0] if self._listbox_paths else None
+                finally:
+                    self._suppress_listbox_select = prev_suppress
         else:
             self.selected_record = None
+            self._last_selected_record_path = None
             if hasattr(self, "seek_slider"):
                 self.seek_slider.set(0.0)
 
@@ -2692,6 +3027,11 @@ class MeSAPrototypeApp(ctk.CTk):
             try:
                 self.text_result._textbox.tag_remove("unclear_paren", "1.0", "end")
                 self.text_result._textbox.tag_remove("unclear_keyword", "1.0", "end")
+                self.text_result._textbox.tag_remove("ts_line", "1.0", "end")
+                self.text_result._textbox.tag_remove("ts_body_indent", "1.0", "end")
+                self.text_result._textbox.tag_remove("ts_link", "1.0", "end")
+                self.text_result._textbox.configure(cursor="xterm")
+                self._update_ts_margin_rule(visible=False)
                 if hasattr(self, "lbl_unclear_badge"):
                     self.lbl_unclear_badge.configure(text="")
 
@@ -2716,12 +3056,312 @@ class MeSAPrototypeApp(ctk.CTk):
                         self.text_result._textbox.tag_add("credo_acrostic", pos, f"{pos}+1c")
             except Exception:
                 pass
+            self._reset_soap_undo_stack()
             self.has_unsaved_soap = False
+
+    def _reset_soap_undo_stack(self) -> None:
+        """プログラムによる SOAP テキスト差し替え後に Undo 履歴を初期化（別患者の旧 SOAP 復元を防止）。"""
+        tr = vars(self).get("text_result")
+        if tr is None:
+            return
+        try:
+            tr._textbox.edit_reset()
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # タイムスタンプ接頭辞 ([MM:SS]\t) の編集保護ガード（1ウィジェット＋Undo 維持）
+    # ------------------------------------------------------------------
+    _NON_EDIT_KEYSYMS = frozenset(
+        {
+            "Shift_L",
+            "Shift_R",
+            "Control_L",
+            "Control_R",
+            "Alt_L",
+            "Alt_R",
+            "Meta_L",
+            "Meta_R",
+            "Super_L",
+            "Super_R",
+            "Win_L",
+            "Win_R",
+            "Caps_Lock",
+            "Num_Lock",
+            "Scroll_Lock",
+            "Left",
+            "Right",
+            "Up",
+            "Down",
+            "Home",
+            "End",
+            "Prior",
+            "Next",
+            "Insert",
+            "Escape",
+            "Pause",
+            "Print",
+            "Menu",
+            "Kanji",
+            "Henkan",
+            "Muhenkan",
+            "Hiragana",
+            "Katakana",
+            "Hiragana_Katakana",
+            "Zenkaku_Hankaku",
+            "Eisu_toggle",
+            "Romaji",
+            "F1",
+            "F2",
+            "F3",
+            "F4",
+            "F5",
+            "F6",
+            "F7",
+            "F8",
+            "F9",
+            "F10",
+            "F11",
+            "F12",
+        }
+    )
+
+    @staticmethod
+    def _parse_tk_index(idx_str: str) -> tuple[int, int]:
+        parts = str(idx_str).split(".")
+        return int(parts[0]), int(parts[1])
+
+    @staticmethod
+    def _get_ts_prefix_len_at_line(tb: tk.Text, line_no: int) -> int:
+        """指定行が `[MM:SS]\\t` タイムスタンプ行なら接頭辞の文字数（`\\t` 含む）を返す。"""
+        if line_no < 1:
+            return 0
+        try:
+            line_text = tb.get(f"{line_no}.0", f"{line_no}.end")
+        except Exception:
+            return 0
+        m = RE_DISPLAY_TS_LINE.match(line_text)
+        return m.end() if m else 0
+
+    def _normalize_soap_selection_for_edit(self, tb: tk.Text) -> bool:
+        """削除・切り取り・上書き貼り付け前に、選択範囲が `[MM:SS]\\t` の途中に掛からないよう自動補正する。"""
+        if not tb.tag_ranges("sel"):
+            return False
+        s_line, s_col = self._parse_tk_index(tb.index("sel.first"))
+        e_line, e_col = self._parse_tk_index(tb.index("sel.last"))
+        s_prefix = self._get_ts_prefix_len_at_line(tb, s_line)
+        e_prefix = self._get_ts_prefix_len_at_line(tb, e_line)
+
+        new_s_line, new_s_col = s_line, s_col
+        new_e_line, new_e_col = e_line, e_col
+
+        if s_line == e_line:
+            if s_prefix > 0:
+                if e_col <= s_prefix:
+                    # 接頭辞内部だけの部分選択 -> 断片を残さず接頭辞全体を一括対象へ補正
+                    new_s_col = 0
+                    new_e_col = s_prefix
+                elif 0 < s_col < s_prefix:
+                    # 本文先頭付近から左へ少しはみ出した単一行選択 -> タイムスタンプ接頭辞を保護して本文側のみ選択
+                    new_s_col = s_prefix
+        else:
+            # 複数行選択: 開始端が接頭辞途中なら行頭(0)まで広げて断片を残さない
+            if s_prefix > 0 and 0 < s_col < s_prefix:
+                new_s_col = 0
+            # 終了端が次行の接頭辞途中（または直前改行直後で開始行に本文が残る場合）
+            if e_prefix > 0:
+                if new_s_col == 0 and 0 < e_col < e_prefix:
+                    # 先頭行から全行選択して次行の接頭辞に少し掛かった -> 次行の手前(e_line.0)で止めて次行を保護
+                    new_e_col = 0
+                elif new_s_col > 0 and e_col == 0:
+                    # 途中列から次行先頭(改行含む)まで選択 -> 改行直前で止めて次行の [MM:SS]\t が文中へ巻き込まれるのを防止
+                    prev_line = max(new_s_line, e_line - 1)
+                    prev_end_col = len(tb.get(f"{prev_line}.0", f"{prev_line}.end"))
+                    new_e_line, new_e_col = prev_line, prev_end_col
+                elif new_s_col > 0 and 0 < e_col < e_prefix:
+                    # 途中列から次行の接頭辞途中まで選択 -> 次行の接頭辞終端まで広げて綺麗に結合
+                    new_e_col = e_prefix
+
+        new_first = f"{new_s_line}.{new_s_col}"
+        new_last = f"{new_e_line}.{new_e_col}"
+        if (new_s_line, new_s_col) != (s_line, s_col) or (new_e_line, new_e_col) != (e_line, e_col):
+            tb.tag_remove("sel", "1.0", "end")
+            if tb.compare(new_first, "<", new_last):
+                tb.tag_add("sel", new_first, new_last)
+                tb.mark_set("insert", new_first)
+            else:
+                tb.mark_set("insert", new_first)
+                return False
+        return bool(tb.tag_ranges("sel"))
+
+    def _delete_soap_range_atomic(self, tb: tk.Text, start_idx: str, end_idx: str) -> None:
+        """Undo 1 回で元に戻せるよう区切り付きでテキスト範囲を削除する。"""
+        undo_on = False
+        old_auto = False
+        try:
+            undo_on = bool(int(tb.cget("undo")))
+        except Exception:
+            undo_on = False
+        if undo_on:
+            try:
+                old_auto = bool(int(tb.cget("autoseparators")))
+            except Exception:
+                old_auto = True
+            if old_auto:
+                tb.configure(autoseparators=False)
+            tb.edit_separator()
+        try:
+            tb.delete(start_idx, end_idx)
+        finally:
+            if undo_on:
+                tb.edit_separator()
+                if old_auto:
+                    tb.configure(autoseparators=True)
+        self._on_soap_text_modified()
+
+    def _prepare_soap_before_cut(self) -> None:
+        """Ctrl+X / 右クリック切り取り前にタイムスタンプ接頭辞の途中分断を補正する。"""
+        if not hasattr(self, "text_result") or self.text_result is None:
+            return
+        try:
+            self._normalize_soap_selection_for_edit(self.text_result._textbox)
+        except Exception:
+            pass
+
+    def _prepare_soap_before_paste(self) -> None:
+        """Ctrl+V / 右クリック貼り付け前に接頭辞内カーソルを本文先頭へ退避し、選択端も補正する。"""
+        if not hasattr(self, "text_result") or self.text_result is None:
+            return
+        tb = self.text_result._textbox
+        try:
+            if tb.tag_ranges("sel"):
+                self._normalize_soap_selection_for_edit(tb)
+                return
+            line_no, col = self._parse_tk_index(tb.index("insert"))
+            prefix_len = self._get_ts_prefix_len_at_line(tb, line_no)
+            if prefix_len > 0 and col < prefix_len:
+                tb.mark_set("insert", f"{line_no}.{prefix_len}")
+        except Exception:
+            pass
+
+    def _on_soap_key_press(self, event):
+        """SOAP 編集欄のタイムスタンプ接頭辞 (`[MM:SS]\\t`) を破損から守るキーボード編集ガード。"""
+        if getattr(self, "_is_closing", False) or not hasattr(self, "text_result"):
+            return None
+        state = int(getattr(event, "state", 0) or 0)
+        # Control / Alt 修飾ショートカットは TextEditingController 等へそのまま委ねる
+        # ※Windows の Tcl/Tk では 0x0008 (Mod1Mask) は NumLock であり Alt (0x20000) ではないため除外しない
+        alt_mask = 0x20000 if sys.platform == "win32" else (0x0008 | 0x20000)
+        if (state & 0x0004) != 0 or (state & alt_mask) != 0:
+            return None
+
+        tb = self.text_result._textbox
+        keysym = str(getattr(event, "keysym", "") or "")
+        char = str(getattr(event, "char", "") or "")
+
+        # 1. BackSpace ガード
+        if keysym == "BackSpace":
+            if tb.tag_ranges("sel"):
+                if self._normalize_soap_selection_for_edit(tb):
+                    self._delete_soap_range_atomic(tb, "sel.first", "sel.last")
+                return "break"
+            line_no, col = self._parse_tk_index(tb.index("insert"))
+            prefix_len = self._get_ts_prefix_len_at_line(tb, line_no)
+            if prefix_len > 0 and col <= prefix_len:
+                if col < prefix_len:
+                    # 接頭辞内部 ([02:37] の途中) は破損防止のため壁として抑止
+                    return "break"
+                line_text = tb.get(f"{line_no}.0", f"{line_no}.end")
+                body = line_text[prefix_len:]
+                if line_no > 1:
+                    prev_text = tb.get(f"{line_no - 1}.0", f"{line_no - 1}.end")
+                    if prev_text == "" and body != "":
+                        # 直前が空行で現在行に本文あり -> 空行のみ削除してタイムスタンプごと 1 行上へ詰める
+                        self._delete_soap_range_atomic(tb, f"{line_no - 1}.0", f"{line_no}.0")
+                    else:
+                        # 直前行に文字がある（または現在行が空） -> 直前改行＋[MM:SS]\t を 1 塊で削除して結合（Ctrl+Z 1 回で復元可）
+                        self._delete_soap_range_atomic(tb, f"{line_no - 1}.end", f"{line_no}.{prefix_len}")
+                    return "break"
+                # 1 行目の本文先頭: 本文が空なら接頭辞ごと削除、本文ありなら通常エディタ同様に先頭停止
+                if body == "":
+                    if tb.compare("1.end", "<", "end-1c"):
+                        self._delete_soap_range_atomic(tb, "1.0", "2.0")
+                    else:
+                        self._delete_soap_range_atomic(tb, "1.0", "1.end")
+                return "break"
+            return None
+
+        # 2. Delete ガード（BackSpace と対称な結合挙動）
+        if keysym == "Delete":
+            if tb.tag_ranges("sel"):
+                if self._normalize_soap_selection_for_edit(tb):
+                    self._delete_soap_range_atomic(tb, "sel.first", "sel.last")
+                return "break"
+            line_no, col = self._parse_tk_index(tb.index("insert"))
+            line_text = tb.get(f"{line_no}.0", f"{line_no}.end")
+            prefix_len = self._get_ts_prefix_len_at_line(tb, line_no)
+            if prefix_len > 0 and col < prefix_len:
+                return "break"
+            # 行末で Delete -> 次行がタイムスタンプ行なら空行詰めまたは \n[MM:SS]\t 一括削除で安全に結合
+            if col >= len(line_text) and tb.compare(f"{line_no}.end", "<", "end-1c"):
+                next_prefix = self._get_ts_prefix_len_at_line(tb, line_no + 1)
+                if next_prefix > 0:
+                    if line_text == "":
+                        # 現在行が空行 -> 空行のみ消して次行をタイムスタンプごと引き上げる
+                        self._delete_soap_range_atomic(tb, f"{line_no}.0", f"{line_no + 1}.0")
+                    else:
+                        # 現在行に文字あり -> \n[MM:SS]\t を 1 塊で削除して次行本文を結合（Ctrl+Z 1 回で復元可）
+                        self._delete_soap_range_atomic(tb, f"{line_no}.end", f"{line_no + 1}.{next_prefix}")
+                    return "break"
+            return None
+
+        # 3. ナビゲーション・修飾キー等はそのまま通す
+        if keysym in self._NON_EDIT_KEYSYMS:
+            return None
+
+        # 4. 通常文字入力・Enter・Tab・日本語 IME 入力開始時
+        is_edit_key = (
+            keysym in ("Return", "KP_Enter", "Tab", "space", "??")
+            or (len(char) > 0 and ord(char[0]) >= 32)
+        )
+        if not is_edit_key:
+            return None
+
+        if tb.tag_ranges("sel"):
+            self._normalize_soap_selection_for_edit(tb)
+            return None
+
+        line_no, col = self._parse_tk_index(tb.index("insert"))
+        prefix_len = self._get_ts_prefix_len_at_line(tb, line_no)
+        if prefix_len > 0 and col < prefix_len:
+            tb.mark_set("insert", f"{line_no}.{prefix_len}")
+        return None
+
+    def _on_soap_text_modified(self) -> None:
+        """右クリック貼り付け・切り取り・Undo/Redo・原子削除後に未コピー状態とタイムスタンプ装飾を即時更新する。"""
+        if getattr(self, "_is_closing", False):
+            return
+        self._sync_displayed_soap_edit_state(mark_non_cached_unsaved=True)
+        try:
+            if hasattr(self, "text_result") and self.text_result is not None:
+                tb = self.text_result._textbox
+                content = self.text_result.get("1.0", "end-1c")
+                if content.strip() and content.strip() != INITIAL_CREDO_TEXT.strip():
+                    self._apply_soap_timestamp_tags(tb, content)
+                else:
+                    tb.tag_remove("ts_line", "1.0", "end")
+                    tb.tag_remove("ts_body_indent", "1.0", "end")
+                    tb.tag_remove("ts_link", "1.0", "end")
+                    self._update_ts_margin_rule(visible=False)
+        except Exception:
+            pass
+        self._on_soap_text_key_release()
 
     def _on_soap_text_key_release(self, _event=None):
         """医師による SOAP テキスト編集後にデバウンス付きで要確認ハイライトを再適用する"""
         if getattr(self, "_is_closing", False):
             return
+        self._sync_displayed_soap_edit_state(mark_non_cached_unsaved=False)
         if self._highlight_after_id:
             try:
                 self.after_cancel(self._highlight_after_id)
@@ -2735,9 +3375,236 @@ class MeSAPrototypeApp(ctk.CTk):
         if not getattr(self, "_is_closing", False):
             self._apply_soap_highlights()
 
+    def _get_active_timestamp_context(self) -> tuple[Optional[str], dict[str, float], bool]:
+        """現在右ペインに表示中の SOAP に紐づく `(元音声パス, timestamp_map, is_external)` を返す。"""
+        cache = getattr(self, "session_soap_cache", None)
+        disp_path = getattr(self, "_displayed_soap_filepath", None)
+        if cache is not None and disp_path:
+            entry = cache.get(disp_path)
+            if entry is not None and entry.timestamp_map:
+                return entry.filepath, dict(entry.timestamp_map), bool(entry.is_external)
+        ext_path = getattr(self, "_external_soap_filepath", None)
+        ext_map = getattr(self, "_external_soap_timestamp_map", None)
+        if ext_path and isinstance(ext_map, dict) and ext_map:
+            return ext_path, dict(ext_map), True
+        return None, {}, False
+
+    def _get_active_timestamp_map(self) -> dict[str, float]:
+        """現在右ペインに表示中の SOAP に紐づくタイムスタンプ対応表を返す。"""
+        _, ts_map, _ = self._get_active_timestamp_context()
+        return ts_map
+
+    @staticmethod
+    def _compute_timestamp_layout(tb: tk.Text, max_ts_chars: int = 7) -> tuple[int, int]:
+        """現在フォント・DPI スケーリングに応じた `(indent_px, rule_x)` を動的計測する。
+
+        - `rule_x`: `[MM:SS]` 右端と本文開始位置の中間に配置する 1px 縦罫線の X 座標
+        - `indent_px`: タブストップ (`tabs`) および折り返し・見出し揃え (`lmargin1`/`lmargin2`) の幅
+        """
+        sample = "[000:00]" if max_ts_chars >= 8 else "[00:00]"
+        try:
+            pad_x = int(tb.cget("padx") or 0) + int(tb.cget("borderwidth") or 0)
+        except Exception:
+            pad_x = 0
+        try:
+            f = tkfont.Font(font=tb.cget("font"))
+            ts_w = int(f.measure(sample))
+            if ts_w > 0:
+                gap_left = max(6, round(ts_w * 0.16))
+                gap_right = max(8, round(ts_w * 0.20))
+                rule_x = pad_x + ts_w + gap_left
+                indent_px = ts_w + gap_left + 1 + gap_right
+                return max(56, indent_px), max(40, rule_x)
+        except Exception:
+            pass
+        if max_ts_chars >= 8:
+            return 78, pad_x + 67
+        return 68, pad_x + 57
+
+    def _update_ts_margin_rule(self, *, visible: bool, rule_x: Optional[int] = None) -> None:
+        """タイムスタンプ境界の 1px 縦罫線オーバーレイの表示状態・位置・テーマ色を更新する。"""
+        rule = getattr(self, "_ts_margin_rule", None)
+        if rule is None:
+            return
+        try:
+            rule.configure(bg=ui_theme.resolve_color(ui_theme.SOAP_TIMESTAMP_SEP))
+            if visible:
+                x_pos = rule_x if rule_x is not None else getattr(self, "_last_ts_rule_x", 57)
+                rule.place(x=x_pos, rely=0.0, width=1, relheight=1.0)
+                rule.lift()
+            else:
+                rule.place_forget()
+        except Exception:
+            pass
+
+    def _configure_soap_timestamp_tags(self, tb: tk.Text, *, indent_px: int = 68) -> None:
+        """タイムスタンプ行（接頭辞のみ上書き）・全体右揃えベース・リンクのタグ配色と優先度を設定する。"""
+        tb.tag_configure("ts_body_indent", lmargin1=indent_px, lmargin2=indent_px)
+        tb.tag_configure("ts_line", tabs=(indent_px,), lmargin1=0, lmargin2=indent_px)
+        tb.tag_configure(
+            "ts_link",
+            foreground=ui_theme.resolve_color(ui_theme.SOAP_TIMESTAMP_LINK),
+            underline=True,
+        )
+        tb.tag_raise("ts_line", "ts_body_indent")
+        tb.tag_raise("ts_link", "ts_line")
+
+    def _apply_soap_timestamp_tags(self, tb: tk.Text, content: str) -> int:
+        """SOAP テキストの行頭 `[MM:SS]\\t` へ左揃えハンギングインデント・クリックリンク・1px 縦罫線を適用する。
+
+        タイムスタンプ付き SOAP を表示している間は、全体（`1.0 .. end`・改行文字含む）へ
+        `ts_body_indent`（`lmargin1=lmargin2=indent_px`）を敷き、タイムスタンプ行の接頭辞
+        `[MM:SS]\\t` のみへ上位タグ `ts_line` を重ねる。これにより改行直後の空行・途中改行・
+        日本語 IME 入力開始時も 0ms で縦線の右側に揃い、ちらつきが発生しない。
+        タイムスタンプを含まない SOAP（Gemini 経路やモード B 即時削除時）では縦罫線・左余白とも非表示にする。
+        """
+        tb.tag_remove("ts_line", "1.0", "end")
+        tb.tag_remove("ts_body_indent", "1.0", "end")
+        tb.tag_remove("ts_link", "1.0", "end")
+
+        lines = content.split("\n")
+        matched_rows: list[tuple[int, str, int, int, int]] = []
+        max_ts_chars = 7
+        for line_no, line in enumerate(lines, start=1):
+            m = RE_DISPLAY_TS_LINE.match(line)
+            if not m:
+                continue
+            ts_label = m.group(1)
+            if len(ts_label) > max_ts_chars:
+                max_ts_chars = len(ts_label)
+            matched_rows.append((line_no, ts_label, m.start(1), m.end(1), m.end()))
+
+        indent_px, rule_x = self._compute_timestamp_layout(tb, max_ts_chars=max_ts_chars)
+        self._last_ts_indent_px = indent_px
+        self._last_ts_rule_x = rule_x
+        self._configure_soap_timestamp_tags(tb, indent_px=indent_px)
+
+        if not matched_rows:
+            self._update_ts_margin_rule(visible=False)
+            try:
+                tb.configure(cursor="xterm")
+            except Exception:
+                pass
+            return 0
+
+        # 全文（改行文字含む）へベース右揃えを敷き、改行・IME 入力時も 0ms で右側へ揃える
+        tb.tag_add("ts_body_indent", "1.0", "end")
+
+        active_ts_map = self._get_active_timestamp_map()
+        link_count = 0
+        for line_no, ts_label, ts_start, ts_end, prefix_end in matched_rows:
+            # 接頭辞 `[MM:SS]\t` のみに上位タグ ts_line を付与（本文途中での Enter が ts_line を引き継がない）
+            tb.tag_add("ts_line", f"{line_no}.0", f"{line_no}.{prefix_end}")
+            if ts_label in active_ts_map:
+                tb.tag_add("ts_link", f"{line_no}.{ts_start}", f"{line_no}.{ts_end}")
+                link_count += 1
+
+        self._update_ts_margin_rule(visible=True, rule_x=rule_x)
+        try:
+            tb.tag_raise("sel")
+        except Exception:
+            pass
+        return link_count
+
+    def _on_ts_link_enter(self, _event=None):
+        try:
+            self.text_result._textbox.configure(cursor="hand2")
+        except Exception:
+            pass
+
+    def _on_ts_link_leave(self, _event=None):
+        try:
+            self.text_result._textbox.configure(cursor="xterm")
+        except Exception:
+            pass
+
+    def _extract_ts_label_at_xy(self, x: int, y: int) -> Optional[str]:
+        """マウス座標 `(x, y)` の直下に `ts_link` タグがある場合、その `[MM:SS]` 文字列を返す。"""
+        if not hasattr(self, "text_result") or self.text_result is None:
+            return None
+        tb = self.text_result._textbox
+        try:
+            idx = tb.index(f"@{x},{y}")
+            if "ts_link" not in tb.tag_names(idx):
+                return None
+            rng = tb.tag_prevrange("ts_link", f"{idx}+1c")
+            if not rng or len(rng) != 2:
+                return None
+            start_idx, end_idx = rng
+            if tb.compare(idx, "<", start_idx) or tb.compare(idx, ">=", end_idx):
+                return None
+            return str(tb.get(start_idx, end_idx))
+        except Exception:
+            return None
+
+    def _on_soap_mouse_press(self, event):
+        """タイムスタンプ上の左押下位置を記録（ドラッグ範囲選択と単クリック再生を切り分け）。"""
+        ts_label = self._extract_ts_label_at_xy(event.x, event.y)
+        if ts_label:
+            self._ts_press_info = (int(event.x), int(event.y), ts_label)
+        else:
+            self._ts_press_info = None
+
+    def _on_soap_mouse_release(self, event):
+        """移動量 4px 以内かつ選択範囲が空の単クリック時のみタイムスタンプ再生を発火する。"""
+        press = getattr(self, "_ts_press_info", None)
+        self._ts_press_info = None
+        if not press:
+            return
+        px, py, ts_label = press
+        if abs(int(event.x) - px) > 4 or abs(int(event.y) - py) > 4:
+            return
+        try:
+            tb = self.text_result._textbox
+            if tb.tag_ranges("sel"):
+                return
+        except Exception:
+            return
+        release_label = self._extract_ts_label_at_xy(event.x, event.y)
+        if release_label != ts_label:
+            return
+        self._on_timestamp_clicked(ts_label)
+
+    def _on_timestamp_clicked(self, ts_label: str) -> bool:
+        """タイムスタンプクリック時に、現在表示中の SOAP に紐づく元録音の該当付近（1.5 秒手前）を再生する。"""
+        if getattr(self, "is_recording", False) or getattr(self, "is_sending", False):
+            self.set_status("録音中・送信中はタイムスタンプ再生できません", level="warning")
+            return False
+
+        target_path, active_ts_map, is_ext = self._get_active_timestamp_context()
+        if not target_path or ts_label not in active_ts_map:
+            self.set_status("このタイムスタンプに紐づく再生情報が見つかりません", level="warning")
+            return False
+
+        if not os.path.exists(target_path):
+            self.set_status(
+                "このカルテ下書きに紐づく元の音声ファイルはすでに削除されているため再生できません",
+                level="warning",
+            )
+            ctk_messagebox.show_warning(
+                "音声ファイル不在",
+                "このカルテ下書きに紐づく元の録音ファイルはすでに削除または移動されているため再生できません。",
+                parent=self,
+            )
+            return False
+
+        # 患者取り違え防止: 内部録音の場合は必ず表示中 SOAP の元録音へ一覧選択を戻してから再生する
+        if not is_ext:
+            self._select_listbox_entry_by_filepath(target_path, trigger_select=False)
+
+        raw_sec = float(active_ts_map[ts_label])
+        start_sec = max(0.0, raw_sec - 1.5)
+        started = self.play_from_seconds(start_sec, filepath=target_path)
+        if started:
+            self.set_status(
+                f"▶ {ts_label} 付近（{self._format_seconds(start_sec)}～）から再生中: {os.path.basename(target_path)}",
+                level="normal",
+            )
+        return bool(started)
+
     def _apply_soap_highlights(self) -> int:
-        """SOAP テキスト内の要確認箇所を2段階ハイライトし、件数バッジを更新する"""
-        if not hasattr(self, "text_result"):
+        """SOAP テキスト内の要確認箇所を2段階ハイライトし、件数バッジとタイムスタンプ装飾を更新する"""
+        if vars(self).get("text_result") is None:
             return 0
         try:
             tb = self.text_result._textbox
@@ -2756,6 +3623,11 @@ class MeSAPrototypeApp(ctk.CTk):
 
             content = self.text_result.get("1.0", "end-1c")
             if not content.strip() or content.strip() == INITIAL_CREDO_TEXT.strip():
+                tb.tag_remove("ts_line", "1.0", "end")
+                tb.tag_remove("ts_body_indent", "1.0", "end")
+                tb.tag_remove("ts_link", "1.0", "end")
+                tb.configure(cursor="xterm")
+                self._update_ts_margin_rule(visible=False)
                 if hasattr(self, "lbl_unclear_badge"):
                     self.lbl_unclear_badge.configure(text="")
                 return 0
@@ -2768,6 +3640,8 @@ class MeSAPrototypeApp(ctk.CTk):
                 tb.tag_add("unclear_paren", s_idx, e_idx)
             for s_idx, e_idx in offsets_to_tk_ranges(content, detected["fallback"]):
                 tb.tag_add("unclear_keyword", s_idx, e_idx)
+
+            self._apply_soap_timestamp_tags(tb, content)
 
             total = detected["total_count"]
             if hasattr(self, "lbl_unclear_badge"):
@@ -2794,8 +3668,11 @@ class MeSAPrototypeApp(ctk.CTk):
             "[TEST][00:09] 20261010_002200-20261010_002209_60da1ea9.wav",
             "[TEST][00:04] 20261010_002300-20261010_002304_60da1eaa.wav",
         ]
+        if not hasattr(self, "_listbox_paths"):
+            self._listbox_paths = []
         for item in mock_records[start_idx:]:
             self.listbox.insert("end", item)
+            self._listbox_paths.append(self._extract_filepath_from_entry(item))
         self._populate_sample_soap()
 
     def _draw_status_indicator(self, fill_color: str, bg_color: str):
@@ -3002,7 +3879,14 @@ class MeSAPrototypeApp(ctk.CTk):
             border_col = ui_theme.resolve_color(ui_theme.ENV_PROD_BANNER_BORDER)
             region_str = f" ｜ リージョン: {active_p.region}" if active_p.region else ""
             info_text = f"【本番環境】 プロファイル: {p_name} ｜ プロバイダー: {provider_name}{region_str} ｜ モデル: {model_disp}"
-            sub_text = "音声削除ポリシー: SOAP受領時に音声自動削除 ｜ 終了時に残存本番音声の削除"
+            policy_obj = getattr(self, "retention_policy", None)
+            if (
+                policy_obj is not None
+                and policy_obj.mode == AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT
+            ):
+                sub_text = "音声削除ポリシー: 送信後は一時保持（聞き直し可） ｜ 通常終了時に自動削除"
+            else:
+                sub_text = "音声削除ポリシー: SOAP受領時に音声自動削除 ｜ 終了時に残存本番音声の削除"
             self.header_frame.configure(
                 fg_color=bg_color,
                 border_color=border_col,
@@ -3099,23 +3983,72 @@ class MeSAPrototypeApp(ctk.CTk):
         except Exception:
             return 0.0
 
-    def _on_listbox_select(self, event=None):
+    def _on_listbox_select(self, event=None, *, allow_soap_switch: bool = True):
+        if getattr(self, "_suppress_listbox_select", False):
+            return
         selection = self.listbox.curselection()
-        if selection:
-            self.selected_record = self.listbox.get(selection[0])
-            self.set_status(f"選択中: {self.selected_record}", level="normal")
-            if not self.is_playing:
-                full_path = self._extract_filepath_from_entry(self.selected_record)
-                if os.path.exists(full_path):
-                    dur = self._get_audio_duration_seconds(full_path)
-                    self.playback_duration = dur
-                    if hasattr(self, "lbl_playback_time"):
-                        self.lbl_playback_time.configure(
-                            text=f"00:00 / {self._format_seconds(dur)}"
-                        )
-                    if hasattr(self, "seek_slider"):
-                        self.seek_slider.set(0.0)
-                    self.playback_offset_seconds = 0.0
+        if not selection:
+            return
+        entry_text = self.listbox.get(selection[0])
+        full_path = self._extract_filepath_from_entry(entry_text)
+
+        cache = getattr(self, "session_soap_cache", None)
+        target_entry = cache.get(full_path) if (cache is not None and full_path) else None
+        cur_disp_key = normalize_cache_key(getattr(self, "_displayed_soap_filepath", None) or "")
+        target_key = normalize_cache_key(full_path)
+
+        # ユーザー操作で別の「送信済 / コピー済」録音を選択した場合のみ右ペインを切り替える
+        # （一覧の自動再同期では allow_soap_switch=False とし、表示中の SOAP 下書きを保護）
+        if allow_soap_switch and target_entry is not None and target_key and target_key != cur_disp_key:
+            self._sync_displayed_soap_to_cache(mark_unsaved_if_changed=False)
+            if getattr(self, "has_unsaved_soap", False):
+                cur_cached = bool(
+                    cache is not None
+                    and getattr(self, "_displayed_soap_filepath", None)
+                    and cache.contains(self._displayed_soap_filepath)
+                )
+                if cur_cached:
+                    switch_msg = (
+                        "現在表示中のカルテ下書きがまだクリップボードにコピーされていません。\n\n"
+                        "切り替えても、元のカルテ下書き（編集内容を含む）はアプリ終了までメモリ上に保持されており、"
+                        "録音一覧から再選択して戻ることができます。\n\n"
+                        "選択した録音のカルテ下書きへ切り替えますか？"
+                    )
+                else:
+                    switch_msg = (
+                        "現在表示中のカルテ下書きがまだクリップボードにコピーされていません。\n\n"
+                        "このまま別の録音のカルテ下書きへ切り替えると、現在表示中の内容は失われます。\n\n"
+                        "切り替えてもよろしいですか？"
+                    )
+                confirmed = ctk_messagebox.ask_yes_no(
+                    "未コピーカルテの切り替え確認",
+                    switch_msg,
+                    parent=self,
+                    yes_text="切り替える",
+                    no_text="戻る",
+                )
+                if not confirmed:
+                    prev_path = getattr(self, "_last_selected_record_path", None) or getattr(self, "_displayed_soap_filepath", None)
+                    if prev_path:
+                        self._select_listbox_entry_by_filepath(prev_path, trigger_select=False)
+                    self.set_status("カルテ下書きの切り替えをキャンセルしました", level="normal")
+                    return
+            self._display_session_soap_entry(target_entry)
+
+        self.selected_record = entry_text
+        self._last_selected_record_path = full_path
+        self.set_status(f"選択中: {self.selected_record}", level="normal")
+        if not self.is_playing:
+            if full_path and os.path.exists(full_path):
+                dur = self._get_audio_duration_seconds(full_path)
+                self.playback_duration = dur
+                if hasattr(self, "lbl_playback_time"):
+                    self.lbl_playback_time.configure(
+                        text=f"00:00 / {self._format_seconds(dur)}"
+                    )
+                if hasattr(self, "seek_slider"):
+                    self.seek_slider.set(0.0)
+                self.playback_offset_seconds = 0.0
 
     def _show_connection_unverified_warning_modal(self, status: str, callback_on_proceed: callable, active_profile=None):
         """接続テスト未実施・失敗時の警告モーダル (3つの選択肢)"""
@@ -3588,9 +4521,9 @@ class MeSAPrototypeApp(ctk.CTk):
             )
 
     def _on_record_start(self):
-        if self.has_unsaved_soap:
-            self._show_unsaved_warning_modal()
-            return
+        # 新規録音開始時は一覧へ録音を追加するだけで右ペインの SOAP を上書きしないため、
+        # 未コピー SOAP が表示中でも警告や削除を行わずそのまま維持する
+        # （上書きが生じる「送信時」「別録音切替時」「終了時」に確認を挟む設計）
 
         # 鍵保留状態のオンデマンド解決 (アップグレード・再発行・マーカー再保存)
         v_pending = self.__dict__.get("vault_pending_reason", KeyringPendingReason.NONE)
@@ -3811,19 +4744,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 prov_status=prov_status,
                 is_legacy_wav=(not is_mesaenc_file),
             )
-            self.listbox.insert(0, entry)
-            self.listbox.itemconfig(0, fg=col)
-            if not hasattr(self, "_record_map"):
-                self._record_map = {}
-            self._record_map[entry] = target_file
-            self._record_map[fname] = target_file
+            self._prepend_listbox_record(entry, col, target_file, fname)
             if env_tag == "PROD":
                 self._last_prod_count = getattr(self, "_last_prod_count", 0) + 1
             elif env_tag == "TEST":
                 self._last_test_count = getattr(self, "_last_test_count", 0) + 1
-            self.listbox.selection_clear(0, "end")
-            self.listbox.selection_set(0)
-            self.selected_record = entry
             self.playback_duration = dur
             if hasattr(self, "lbl_playback_time"):
                 self.lbl_playback_time.configure(text=f"00:00 / {self._format_seconds(dur)}")
@@ -3990,19 +4915,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 prov_status=prov_status,
                 is_legacy_wav=(not is_mesaenc_file),
             )
-            self.listbox.insert(0, entry)
-            self.listbox.itemconfig(0, fg=col)
-            if not hasattr(self, "_record_map"):
-                self._record_map = {}
-            self._record_map[entry] = target_file
-            self._record_map[fname] = target_file
+            self._prepend_listbox_record(entry, col, target_file, fname)
             if env_tag == "PROD":
                 self._last_prod_count = getattr(self, "_last_prod_count", 0) + 1
             elif env_tag == "TEST":
                 self._last_test_count = getattr(self, "_last_test_count", 0) + 1
-            self.listbox.selection_clear(0, "end")
-            self.listbox.selection_set(0)
-            self.selected_record = entry
         elif hasattr(self, "refresh_records_list"):
             self.refresh_records_list()
         self._sync_mini_gui()
@@ -4019,79 +4936,6 @@ class MeSAPrototypeApp(ctk.CTk):
             f"「録音された音声データ」一覧から確認・再生可能です。\n\n"
             f"マイクのUSB接続を確認の上、再度録音を行ってください。",
         )
-
-    def _show_unsaved_warning_modal(self, on_continue_callback=None):
-        top = ctk.CTkToplevel(self)
-        top.title("未コピーカルテの警告")
-        top.geometry("480x230")
-        top.resizable(False, False)
-        top.configure(fg_color=ui_theme.BG_WINDOW)
-        top.transient(self)
-        top.grab_set()
-
-        ctk.CTkLabel(
-            top,
-            text="⚠️ 生成されたカルテ下書きがコピーされていません",
-            font=app_font(size=14, weight="bold"),
-            text_color=ui_theme.TEXT_WARNING,
-        ).pack(padx=16, pady=(20, 8))
-
-        ctk.CTkLabel(
-            top,
-            text="このまま続行すると、現在のカルテ内容は破棄されます。\n続行してもよろしいですか？",
-            font=app_font(size=13),
-            justify="center",
-        ).pack(padx=16, pady=4)
-
-        btn_f = ctk.CTkFrame(top, fg_color="transparent")
-        btn_f.pack(pady=(16, 12))
-
-        def on_cancel():
-            top.grab_release()
-            top.destroy()
-
-        top.protocol("WM_DELETE_WINDOW", on_cancel)
-
-        def on_discard():
-            top.grab_release()
-            top.destroy()
-            self.has_unsaved_soap = False
-            self.text_result.delete("1.0", "end")
-            self._apply_soap_highlights()
-            if on_continue_callback:
-                on_continue_callback()
-            else:
-                self._on_record_start()
-
-        ctk.CTkButton(
-            btn_f,
-            text="戻る (カルテを確認)",
-            width=150,
-            height=36,
-            fg_color=ui_theme.BG_SURFACE_SUBTLE,
-            hover_color=ui_theme.BG_HOVER_LIGHT,
-            text_color=ui_theme.TEXT_PRIMARY,
-            border_color=ui_theme.BORDER_STRONG,
-            border_width=2,
-            corner_radius=4,
-            font=app_font(size=12, weight="bold"),
-            command=on_cancel,
-        ).pack(side="left", padx=8)
-
-        ctk.CTkButton(
-            btn_f,
-            text="破棄して続行",
-            width=130,
-            height=36,
-            fg_color=ui_theme.BTN_DANGER_BG,
-            hover_color=ui_theme.BTN_DANGER_HOVER,
-            text_color=ui_theme.BTN_DANGER_TEXT,
-            border_color=ui_theme.BTN_DANGER_BORDER,
-            border_width=1,
-            corner_radius=4,
-            font=app_font(size=12, weight="bold"),
-            command=on_discard,
-        ).pack(side="left", padx=8)
 
     # ------------------------------------------------------------------
     # 再生・停止・手動削除
@@ -4480,7 +5324,29 @@ class MeSAPrototypeApp(ctk.CTk):
 
         if del_success:
             self.listbox.delete(target_idx)
+            if (
+                hasattr(self, "_listbox_paths")
+                and 0 <= target_idx < len(self._listbox_paths)
+                and normalize_cache_key(self._listbox_paths[target_idx]) == normalize_cache_key(target_path)
+            ):
+                self._listbox_paths.pop(target_idx)
+            else:
+                self._resync_listbox_paths_from_entries()
             self.selected_record = None
+            if normalize_cache_key(getattr(self, "_last_selected_record_path", None) or "") == normalize_cache_key(target_path):
+                self._last_selected_record_path = None
+
+            if hasattr(self, "session_soap_cache") and self.session_soap_cache is not None:
+                self.session_soap_cache.remove(target_path)
+
+            if normalize_cache_key(getattr(self, "_displayed_soap_filepath", None) or "") == normalize_cache_key(target_path):
+                if hasattr(self, "text_result") and self.text_result is not None:
+                    self.text_result.delete("1.0", "end")
+                    self._reset_soap_undo_stack()
+                self._displayed_soap_filepath = None
+                self.has_unsaved_soap = False
+                self._update_soap_target_label("")
+                self._apply_soap_highlights()
 
             if hasattr(self, "_record_map"):
                 self._record_map.pop(target_item, None)
@@ -4559,18 +5425,38 @@ class MeSAPrototypeApp(ctk.CTk):
         self._set_button_enabled(self.btn_cancel_send, False, "cancel_send", text="中止待機中...")
         self.set_status("送信中止要求を発行しました（Worker 終了を待機中）", level="warning")
 
-    def _check_unsaved_soap_before_send(self) -> bool:
+    def _check_unsaved_soap_before_send(self, *, sending_target_path: Optional[str] = None) -> bool:
         """
         送信ボタン押下時の未コピー保護。
         未コピーSOAPが存在する場合、警告ダイアログを表示して確認。
         戻り値: 続行する場合は True、中断する場合は False
         """
+        self._sync_displayed_soap_to_cache(mark_unsaved_if_changed=False)
         if self.has_unsaved_soap:
+            cache = getattr(self, "session_soap_cache", None)
+            disp_path = getattr(self, "_displayed_soap_filepath", None)
+            is_cached_other = bool(
+                cache is not None
+                and disp_path
+                and cache.contains(disp_path)
+                and normalize_cache_key(disp_path) != normalize_cache_key(sending_target_path or "")
+            )
+            if is_cached_other:
+                msg = (
+                    "生成されたカルテ下書きがクリップボードにコピーされていません。\n\n"
+                    "このまま新しい音声を送信しても、現在のカルテ下書きはアプリ終了までメモリ上に保持されており、"
+                    "録音一覧から再選択して確認できます。\n\n"
+                    "送信を続行しますか？"
+                )
+            else:
+                msg = (
+                    "生成されたカルテ下書きがクリップボードにコピーされていません。\n\n"
+                    "このまま新しい音声を送信すると、現在のカルテ内容は破棄されます。\n\n"
+                    "送信を続行しますか？"
+                )
             reply = ctk_messagebox.ask_yes_no(
                 "未コピーカルテの警告",
-                "生成されたカルテ下書きがクリップボードにコピーされていません。\n\n"
-                "このまま新しい音声を送信すると、現在のカルテ内容は破棄されます。\n\n"
-                "送信を続行しますか？",
+                msg,
                 parent=self,
             )
             if not reply:
@@ -4588,11 +5474,36 @@ class MeSAPrototypeApp(ctk.CTk):
             self.set_status("エラー: 送信する録音ファイルを選択してください", level="error")
             return
 
-        # 送信ボタン押下時の未コピー保護チェック
-        if not self._check_unsaved_soap_before_send():
-            return
-
         target_path = self._extract_filepath_from_entry(self.selected_record)
+
+        # すでに送信済みの録音を再送信する場合は、既存SOAPの上書き確認を表示
+        cache = getattr(self, "session_soap_cache", None)
+        already_sent_target = bool(cache is not None and target_path and cache.contains(target_path))
+        if already_sent_target:
+            self._sync_displayed_soap_to_cache(mark_unsaved_if_changed=False)
+            confirmed_resend = ctk_messagebox.ask_yes_no(
+                "再送信の確認（既存SOAPの上書き）",
+                "この録音はすでに送信済みです。\n\n"
+                "再送信すると、この録音に紐づく前回のカルテ下書き（編集内容を含む）が"
+                "新しい結果で上書きされます。\n\n"
+                "再送信を続行しますか？",
+                parent=self,
+                yes_text="再送信する",
+                no_text="キャンセル",
+            )
+            if not confirmed_resend:
+                self.set_status("送信を中断しました（再送信のキャンセル）", level="normal")
+                return
+
+        # 送信ボタン押下時の未コピー保護チェック（同一録音の再送信時は上で上書き確認済みのため二重確認を抑止）
+        same_as_displayed = bool(
+            already_sent_target
+            and normalize_cache_key(getattr(self, "_displayed_soap_filepath", None) or "")
+            == normalize_cache_key(target_path)
+        )
+        if not same_as_displayed:
+            if not self._check_unsaved_soap_before_send(sending_target_path=target_path):
+                return
 
         if not os.path.exists(target_path):
             self.set_status(f"ファイル未検出: {os.path.basename(target_path)}", level="error")
@@ -5000,6 +5911,13 @@ class MeSAPrototypeApp(ctk.CTk):
                 background=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_BG),
                 foreground=ui_theme.resolve_color(ui_theme.SOAP_UNCLEAR_KW_FG),
             )
+            indent_px = getattr(self, "_last_ts_indent_px", None)
+            if not indent_px:
+                indent_px, _ = self._compute_timestamp_layout(tb)
+            self._configure_soap_timestamp_tags(tb, indent_px=indent_px)
+            rule = getattr(self, "_ts_margin_rule", None)
+            if rule is not None:
+                rule.configure(bg=ui_theme.resolve_color(ui_theme.SOAP_TIMESTAMP_SEP))
         except Exception:
             pass
 
@@ -5023,7 +5941,8 @@ class MeSAPrototypeApp(ctk.CTk):
         if hasattr(self, "listbox") and self.listbox is not None:
             ui_theme.apply_tk_listbox_theme(self.listbox)
             try:
-                self.refresh_records_list()
+                prev_sel_path = getattr(self, "_last_selected_record_path", None)
+                self.refresh_records_list(preserve_selection_path=prev_sel_path, trigger_select=False)
             except Exception:
                 pass
         if hasattr(self, "header_frame") and self.header_frame is not None:
@@ -5069,9 +5988,95 @@ class MeSAPrototypeApp(ctk.CTk):
         self._refresh_theme_widgets()
         return normalized
 
+    @staticmethod
+    def _parse_audio_retention_mode(
+        raw_mode: Optional[Union[str, AudioRetentionMode]],
+        *,
+        default: AudioRetentionMode,
+    ) -> AudioRetentionMode:
+        if isinstance(raw_mode, AudioRetentionMode):
+            return raw_mode
+        if isinstance(raw_mode, str) and raw_mode.strip().lower() in ConfigManager.VALID_AUDIO_RETENTION_MODES:
+            try:
+                return AudioRetentionMode(raw_mode.strip().lower())
+            except ValueError:
+                return default
+        return default
+
+    def _resolve_startup_audio_retention_mode(
+        self,
+        *,
+        explicit_mode: Optional[Union[str, AudioRetentionMode]] = None,
+    ) -> AudioRetentionMode:
+        """起動時の送信後音声保持モードを決定する。
+
+        - 明示引数 `explicit_mode` があれば最優先。
+        - 通常起動では保存値または既定（モード A: `keep_until_confirm_or_exit`）。
+        - 自動テストモードでは `app_settings.json` に明示指定がある場合のみそれを採用し、
+          未指定時は既存テスト互換のためモード B (`delete_on_soap_receipt`) を採用。
+        """
+        if explicit_mode is not None:
+            return self._parse_audio_retention_mode(
+                explicit_mode,
+                default=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT,
+            )
+        is_test = _is_test_automation_mode()
+        default_mode = (
+            AudioRetentionMode.DELETE_ON_SOAP_RECEIPT
+            if is_test
+            else self._parse_audio_retention_mode(
+                ConfigManager.DEFAULT_AUDIO_RETENTION_MODE,
+                default=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT,
+            )
+        )
+        cm = getattr(self, "config_manager", None)
+        if cm is None:
+            return default_mode
+        try:
+            if is_test:
+                settings_path = getattr(cm, "app_settings_path", None)
+                if settings_path and os.path.isfile(settings_path):
+                    with open(settings_path, "r", encoding="utf-8") as f:
+                        raw_disk = json.load(f)
+                    if isinstance(raw_disk, dict) and "audio_retention_mode" in raw_disk:
+                        return self._parse_audio_retention_mode(
+                            raw_disk.get("audio_retention_mode"),
+                            default=AudioRetentionMode.DELETE_ON_SOAP_RECEIPT,
+                        )
+                return AudioRetentionMode.DELETE_ON_SOAP_RECEIPT
+            if hasattr(cm, "get_ui_preferences"):
+                prefs = cm.get_ui_preferences()
+                if isinstance(prefs, dict):
+                    return self._parse_audio_retention_mode(
+                        prefs.get("audio_retention_mode"),
+                        default=default_mode,
+                    )
+        except Exception:
+            pass
+        return default_mode
+
+    def apply_audio_retention_mode(
+        self,
+        mode: Optional[Union[str, AudioRetentionMode]],
+    ) -> AudioRetentionMode:
+        """送信後音声保持モードを即時反映する（既に一時保持済みのセッション内音声は即削除しない）。"""
+        resolved = self._parse_audio_retention_mode(
+            mode,
+            default=AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT,
+        )
+        self.retention_policy = AudioRetentionPolicy(resolved)
+        if hasattr(self, "header_frame") and self.header_frame is not None:
+            try:
+                self.update_header()
+            except Exception:
+                pass
+        return resolved
+
     def _on_other_settings_saved(self, prefs: dict):
         if isinstance(prefs, dict) and "appearance_mode" in prefs:
             self.apply_ui_appearance_mode(prefs.get("appearance_mode"))
+        if isinstance(prefs, dict) and "audio_retention_mode" in prefs:
+            self.apply_audio_retention_mode(prefs.get("audio_retention_mode"))
         self._apply_hotkey_preferences(prefs)
         if self.mini_gui is not None:
             self.mini_gui.set_topmost(bool(prefs.get("minigui_topmost", True)))
@@ -5084,6 +6089,7 @@ class MeSAPrototypeApp(ctk.CTk):
         if "general_settings" in applied_sections:
             prefs = self.config_manager.get_ui_preferences()
             self.apply_ui_appearance_mode(prefs.get("appearance_mode"))
+            self.apply_audio_retention_mode(prefs.get("audio_retention_mode"))
             self._apply_hotkey_preferences(prefs)
             if self.hotkey_manager is not None:
                 hotkey_results = self.hotkey_manager.last_results
@@ -6002,6 +7008,17 @@ class MeSAPrototypeApp(ctk.CTk):
                             ui_text = f"{prefix}{msg}"
                     _notify_ui(stg, ui_text)
 
+                # 送信後に音声を保持する設定（モード A / TEST 保持送信 / 外部音声）のときのみタイムスタンプ生成を有効化
+                policy_snapshot = getattr(self, "retention_policy", None)
+                snapshot_enable_timestamps = bool(
+                    snapshot_is_external
+                    or snapshot_send_mode == "keep_audio"
+                    or (
+                        policy_snapshot is not None
+                        and policy_snapshot.mode == AudioRetentionMode.KEEP_UNTIL_CONFIRM_OR_EXIT
+                    )
+                )
+
                 res = processor.process_audio(
                     snapshot_target_path,
                     prompt_text=prompt,
@@ -6013,6 +7030,7 @@ class MeSAPrototypeApp(ctk.CTk):
                     catalog_data=snapshot_catalog_data,
                     catalog_status=snapshot_catalog_status,
                     dictionary_data=snapshot_dict_data,
+                    enable_timestamps=snapshot_enable_timestamps,
                 )
                 result = {
                     "success": res.get("success", False),
@@ -6037,6 +7055,8 @@ class MeSAPrototypeApp(ctk.CTk):
                     "provider": snapshot_profile.provider,
                     "profile_name": snapshot_profile.name,
                     "time_header": snapshot_time_header,
+                    "timestamp_map": dict(res.get("timestamp_map") or {}),
+                    "has_timestamps": bool(res.get("has_timestamps", False)),
                 }
 
             except Exception:
@@ -6349,6 +7369,7 @@ class MeSAPrototypeApp(ctk.CTk):
             try:
                 self.text_result.delete("1.0", "end")
                 self.text_result.insert("1.0", display_text)
+                self._reset_soap_undo_stack()
                 self.has_unsaved_soap = True
                 gui_insert_success = True
             except Exception as e:
@@ -6370,8 +7391,9 @@ class MeSAPrototypeApp(ctk.CTk):
 
             # Step 4: 保持ポリシー＆ホワイトリスト検証 (明示的許可判定)
             deletion_permitted = False
+            decision = None
             try:
-                policy = getattr(self, "retention_policy", None)
+                policy = vars(self).get("retention_policy")
                 if policy is not None:
                     decision = policy.should_delete_after_soap(
                         env=env,
@@ -6384,8 +7406,49 @@ class MeSAPrototypeApp(ctk.CTk):
             except Exception:
                 deletion_permitted = False
 
+            target_label = self._format_short_target_label(path, is_external=bool(ext))
+            cache = vars(self).get("session_soap_cache")
+
             if not deletion_permitted:
-                # ホワイトリスト非該当: 元音声を確実に保持
+                is_deferred_mode_a = bool(
+                    (not ext)
+                    and mode == "normal"
+                    and decision is not None
+                    and decision.reason == "deferred_until_confirm_or_exit"
+                )
+                if not ext and path and os.path.exists(path) and cache is not None:
+                    entry = SessionSoapEntry(
+                        filepath=path,
+                        display_label=target_label,
+                        soap_text=display_text,
+                        status=STATUS_SENT,
+                        timestamp_map=dict(result.get("timestamp_map") or {}),
+                        has_timestamps=bool(result.get("has_timestamps", False)),
+                        env=env or "TEST",
+                        is_test_keep_mode=(mode == "keep_audio"),
+                        is_external=False,
+                        auto_delete_on_exit=is_deferred_mode_a,
+                    )
+                    cache.put(entry)
+                    self._displayed_soap_filepath = entry.filepath
+                    self._external_soap_filepath = None
+                    self._external_soap_timestamp_map = {}
+                    self._update_soap_target_label(target_label)
+                    self._update_listbox_badge_in_place(path)
+                else:
+                    self._displayed_soap_filepath = None
+                    ext_ts_map = dict(result.get("timestamp_map") or {})
+                    if ext and path and path.lower().endswith(".wav") and os.path.exists(path) and ext_ts_map:
+                        self._external_soap_filepath = os.path.abspath(path)
+                        self._external_soap_timestamp_map = ext_ts_map
+                    else:
+                        self._external_soap_filepath = None
+                        self._external_soap_timestamp_map = {}
+                    self._update_soap_target_label(target_label)
+                # キャッシュ・対象録音確定後にタイムスタンプタグと要確認ハイライトを反映
+                self._apply_soap_highlights()
+
+                # ホワイトリスト非該当またはモード A 一時保持: 元音声を確実に保持
                 if ext is True:
                     del_status = "削除不要(保持)"
                     self.set_status(
@@ -6396,6 +7459,12 @@ class MeSAPrototypeApp(ctk.CTk):
                     del_status = "保持設定(削除せず)"
                     self.set_status(
                         f"{mode_tag} SOAP下書きを受信しました ｜ 元音声 ({target_fname}) は保持されています (検証用)",
+                        level="success"
+                    )
+                elif is_deferred_mode_a:
+                    del_status = "一時保持(聞き直し対応・終了時自動削除)"
+                    self.set_status(
+                        f"{mode_tag} SOAP下書きを受信しました ｜ 元音声 ({target_fname}) は一時保持中（聞き直し可・通常終了時に自動削除）",
                         level="success"
                     )
                 else:
@@ -6413,10 +7482,17 @@ class MeSAPrototypeApp(ctk.CTk):
 
                 if del_success:
                     del_status = "削除成功"
+                    if cache is not None and path:
+                        cache.remove(path)
+                    self._displayed_soap_filepath = None
+                    self._external_soap_filepath = None
+                    self._external_soap_timestamp_map = {}
+                    self._update_soap_target_label(f"{target_label} 削除済" if target_label else "")
+                    self._apply_soap_highlights()
                     rescan_failed = False
                     try:
                         if hasattr(self, "refresh_records_list"):
-                            self.refresh_records_list()
+                            self.refresh_records_list(trigger_select=False)
                     except Exception as e:
                         rescan_failed = True
                         safe_e = get_safe_error_summary(e)
@@ -6436,6 +7512,11 @@ class MeSAPrototypeApp(ctk.CTk):
                 else:
                     # Step 6: 削除失敗時 (SOAP表示は維持、元音声は保持、ユーザーへ警告)
                     del_status = "削除失敗"
+                    self._displayed_soap_filepath = None
+                    self._external_soap_filepath = None
+                    self._external_soap_timestamp_map = {}
+                    self._update_soap_target_label(f"{target_label} 残存" if target_label else "")
+                    self._apply_soap_highlights()
                     env_tag = "PROD" if env == "PRODUCTION" else "TEST"
                     self.set_status(
                         f"⚠️ {mode_tag} SOAP下書きを受信しましたが、音声ファイルの自動削除に失敗しました ({env_tag}) ｜ ファイルが残存しています",
@@ -6509,10 +7590,19 @@ class MeSAPrototypeApp(ctk.CTk):
             self._set_sending_ui_state(False)
 
     def _on_copy_soap(self):
-        content = self.text_result.get("1.0", "end-1c")
+        raw_content = self.text_result.get("1.0", "end-1c")
+        clipboard_content = strip_timestamps_for_clipboard(raw_content)
         self.clipboard_clear()
-        self.clipboard_append(content)
+        self.clipboard_append(clipboard_content)
         self.has_unsaved_soap = False
+
+        cache = getattr(self, "session_soap_cache", None)
+        disp_path = getattr(self, "_displayed_soap_filepath", None)
+        if cache is not None and disp_path and cache.contains(disp_path):
+            cache.update_text(disp_path, raw_content, mark_unsaved_if_changed=False)
+            cache.mark_copied(disp_path)
+            self._update_listbox_badge_in_place(disp_path)
+
         self.btn_copy.configure(text="✓ クリップボードにコピーしました！", fg_color=ui_theme.BTN_SUCCESS_ACTIVE)
         self.set_status("クリップボードにカルテ下書きをコピーしました", level="success")
         old_after_id = getattr(self, "_copy_reset_after_id", None)
@@ -6570,37 +7660,198 @@ class MeSAPrototypeApp(ctk.CTk):
                 return
 
         self._is_closing = True
+        self._sync_displayed_soap_to_cache(mark_unsaved_if_changed=False)
 
-        try:
-            self._clear_playback_buffer()
-        except Exception:
-            pass
-
-        # 2. 未コピーSOAPの確認
-        if self.has_unsaved_soap:
+        # 2. 未コピーSOAPの確認（表示中＋メモリ保持中の未コピー件数を合算）
+        cache = getattr(self, "session_soap_cache", None)
+        uncopied_entries = cache.get_uncopied_entries() if cache is not None else []
+        disp_path = getattr(self, "_displayed_soap_filepath", None)
+        extra_unsaved = (
+            1
+            if (
+                self.has_unsaved_soap
+                and not (cache is not None and disp_path and cache.contains(disp_path))
+            )
+            else 0
+        )
+        total_uncopied = len(uncopied_entries) + extra_unsaved
+        if total_uncopied > 0:
+            if total_uncopied > 1:
+                uncopied_msg = (
+                    f"未コピーのカルテ下書きが {total_uncopied} 件あります。\n"
+                    "終了すると画面・メモリ上の下書きおよび一時保持中の音声は消去されます。\n\n"
+                    "終了してもよろしいですか？"
+                )
+            else:
+                uncopied_msg = (
+                    "生成されたカルテ下書きがクリップボードにコピーされていません。\n"
+                    "終了してもよろしいですか？"
+                )
             if not ctk_messagebox.ask_yes_no(
                 "未コピーカルテの警告",
-                "生成されたカルテ下書きがクリップボードにコピーされていません。\n終了してもよろしいですか？",
+                uncopied_msg,
                 parent=self,
             ):
                 self._is_closing = False
                 self._recording_discard_confirmed = False
                 return
 
-        # 3. 残存 PROD 録音のクリーンアップ確認 (本番録音データが存在する場合は環境設定にかかわらず確認)
+        # 3. 削除対象の事前集計（すべての終了確認が完了するまで 1 ファイルも削除しない）
+        #    - existing_auto_delete_paths: モード A で通常送信された一時保持音声（本番・テスト共通）
+        #      （※TEST「⚡ 音声を残して送信」および外部音声は対象外）
+        #    - unsent_prod_paths: 上記以外の未送信 PROD 録音
+        raw_auto_delete_paths = cache.get_auto_delete_on_exit_paths() if cache is not None else []
+        existing_auto_delete_paths = [p for p in raw_auto_delete_paths if os.path.exists(p)]
+        auto_delete_keys = {normalize_cache_key(p) for p in existing_auto_delete_paths}
+
         try:
-            prod_recordings = self.get_remaining_prod_recordings()
+            unsent_prod_paths = [
+                p
+                for p in self.get_remaining_prod_recordings()
+                if normalize_cache_key(p) not in auto_delete_keys
+            ]
         except Exception as e:
             self.logger.warning(f"残存PROD録音の取得に失敗しました: {get_safe_error_summary(e)}")
-            prod_recordings = []
-        if len(prod_recordings) > 0:
+            unsent_prod_paths = []
+
+        # 4. 残存音声に応じた終了確認（どの確認でも「戻る」なら 1 ファイルも削除せず作業画面へ戻る）
+        if len(unsent_prod_paths) > 0:
             if _is_test_automation_mode():
-                pass
+                # 既存自動テスト互換（未送信 PROD モーダルは自動テスト既定では抑止）
+                if existing_auto_delete_paths:
+                    self._execute_exit_audio_deletions(existing_auto_delete_paths, has_prod_unsent=False)
+                    return
             else:
-                self._show_prod_exit_cleanup_modal(prod_recordings)
+                self._show_prod_exit_cleanup_modal(
+                    unsent_prod_paths,
+                    mode_a_sent_paths=existing_auto_delete_paths,
+                )
                 return
+        elif len(existing_auto_delete_paths) > 0:
+            confirm_msg = (
+                f"カルテ作成済みの音声（{len(existing_auto_delete_paths)} 件）を削除して終了します。\n"
+                "よろしいですか？\n\n"
+                "・「戻る」を選ぶと削除せず作業画面へ戻ります。\n"
+                "（※テスト環境の「音声を残して送信」や外部ファイルは削除されません）"
+            )
+            confirmed = ctk_messagebox.ask_yes_no(
+                "終了確認（送信済み音声の削除）",
+                confirm_msg,
+                parent=self,
+                yes_text="削除して終了",
+                no_text="戻る",
+                icon_type="question",
+                btn_primary_color=ui_theme.BTN_DANGER_BG,
+                btn_primary_hover=ui_theme.BTN_DANGER_HOVER,
+                btn_primary_border=ui_theme.BTN_DANGER_BORDER,
+                btn_primary_text=ui_theme.BTN_DANGER_TEXT,
+            )
+            if not confirmed:
+                self._is_closing = False
+                self._recording_discard_confirmed = False
+                return
+            self._execute_exit_audio_deletions(existing_auto_delete_paths, has_prod_unsent=False)
+            return
 
         self._finalize_and_destroy()
+
+    def _execute_exit_audio_deletions(
+        self,
+        paths_to_delete: list[str],
+        *,
+        has_prod_unsent: bool = False,
+    ) -> None:
+        """終了確認承諾後に、対象音声ファイル＋DEK を一体削除して終了する（失敗時は Fail-Safe 警告）。"""
+        cache = getattr(self, "session_soap_cache", None)
+        try:
+            self._clear_playback_buffer()
+        except Exception:
+            pass
+
+        purged = 0
+        failed = 0
+        failed_names: list[str] = []
+        seen_keys: set[str] = set()
+
+        for p in paths_to_delete:
+            key = normalize_cache_key(p)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            try:
+                if os.path.exists(p):
+                    outcome = self._delete_recording_file(p)
+                    if outcome.file_deleted:
+                        purged += 1
+                        if cache is not None:
+                            cache.remove(p)
+                    else:
+                        failed += 1
+                        failed_names.append(os.path.basename(p))
+                else:
+                    if cache is not None:
+                        cache.remove(p)
+            except Exception:
+                failed += 1
+                failed_names.append(os.path.basename(p))
+
+        if failed > 0:
+            self._is_closing = False
+            self._recording_discard_confirmed = False
+            try:
+                if hasattr(self, "refresh_records_list"):
+                    self.refresh_records_list(trigger_select=False)
+            except Exception:
+                pass
+
+            files_list_str = "\n".join(f"・{fn}" for fn in failed_names)
+            if has_prod_unsent:
+                dialog_title = "本番録音削除失敗（個人情報残存リスク）"
+                warn_msg = (
+                    f"音声ファイル（{failed}件）の削除に失敗しました。\n"
+                    "ファイルが別プロセス（メディアプレイヤーやセキュリティスキャン等）で使用されている可能性があります。\n\n"
+                    "【重大な個人情報の残存リスク】\n"
+                    "端末内に音声が残存しています。必ず音声ファイルを使用しているプロセスを確認・終了した上で、"
+                    "手動で削除するか、終了時削除プロトコルで確実に削除してください。\n\n"
+                    f"［残存ファイル］\n{files_list_str}\n\n"
+                    "このまま終了しますか？（「戻る」を選ぶと他ソフトを閉じて削除を再試行できます）"
+                )
+            else:
+                dialog_title = "終了時音声削除の失敗（ファイル残存リスク）"
+                warn_msg = (
+                    f"一時保持中だった送信済み音声ファイル（{failed}件）の終了時自動削除に失敗しました。\n"
+                    "ファイルが別プロセス（セキュリティスキャン等）で使用されている可能性があります。\n\n"
+                    "【個人情報残存リスク】\n"
+                    "端末内に暗号化音声ファイルが残存しています。他プロセスを閉じて再試行するか、"
+                    "手動で削除してください。\n\n"
+                    f"［残存ファイル］\n{files_list_str}\n\n"
+                    "このまま終了しますか？（「戻る」を選ぶと他ソフトを閉じて削除を再試行できます）"
+                )
+
+            cancel_and_return = ctk_messagebox.ask_yes_no(
+                dialog_title,
+                warn_msg,
+                parent=self,
+                yes_text="戻る（他ソフトを閉じて再試行）",
+                no_text="リスクを承諾して終了",
+                icon_type="warning",
+                btn_primary_color=ui_theme.BTN_PRIMARY_DARK_BG,
+                btn_primary_hover=ui_theme.BTN_PRIMARY_DARK_HOVER,
+                btn_primary_border=ui_theme.BTN_PRIMARY_BORDER,
+                btn_primary_text=ui_theme.BTN_PRIMARY_TEXT,
+            )
+            if cancel_and_return:
+                self.set_status(
+                    f"⚠️ 終了時の音声削除に失敗しました ({failed}件残存) ｜ ロック中のプロセスを終了して再度アプリを終了してください",
+                    level="error",
+                )
+                return
+            self._is_closing = True
+            self.logger.warning(
+                f"[監査ログ] 終了時音声削除失敗のまま終了承諾: 失敗={failed}件 (手動削除要)"
+            )
+
+        self._finalize_and_destroy(exit_purged=purged, exit_failed=failed)
 
     def _show_recording_exit_modal(self):
         """録音中に「×」が押された際の確認モーダル（録音はバックグラウンドで継続）"""
@@ -6709,30 +7960,54 @@ class MeSAPrototypeApp(ctk.CTk):
         if hasattr(self, "lbl_volume_warning"):
             self.lbl_volume_warning.configure(text="")
 
-    def _show_prod_exit_cleanup_modal(self, prod_recordings: list[str]):
-        """PROD 終了時クリーンアップ確認モーダル"""
+    def _show_prod_exit_cleanup_modal(
+        self,
+        prod_recordings: list[str],
+        mode_a_sent_paths: Optional[list[str]] = None,
+    ):
+        """PROD 未送信録音（およびモード A 送信済み一時保持音声）の終了時一括確認モーダル"""
+        sent_paths = list(mode_a_sent_paths or [])
         top = ctk.CTkToplevel(self)
-        top.title("本番環境の録音クリーンアップ確認")
-        top.geometry("520x260")
+        has_sent = len(sent_paths) > 0
+        top.title("終了確認（本番録音・送信済み音声の削除）" if has_sent else "本番環境の録音クリーンアップ確認")
+        top.geometry("560x290" if has_sent else "520x260")
         top.resizable(False, False)
         top.configure(fg_color=ui_theme.BG_WINDOW)
         top.transient(self)
-        top.grab_set()
+        try:
+            top.grab_set()
+        except Exception:
+            pass
+
+        if has_sent:
+            headline = (
+                f"未送信の本番録音（{len(prod_recordings)} 件）と"
+                f"送信済み音声（{len(sent_paths)} 件）が残っています"
+            )
+            body_text = (
+                "医療情報保護方針に基づき、本番録音および一時保持中の送信済み音声は\n"
+                "端末内に残さない設計となっています。これらをすべて削除して終了しますか？\n\n"
+                "・「戻る」を選ぶと、未送信・送信済みともに削除せず作業画面へ戻ります。\n"
+                "（※テスト環境の「音声を残して送信」や外部ファイルは削除されません）"
+            )
+        else:
+            headline = f"未送信の本番環境録音が {len(prod_recordings)} 件残っています"
+            body_text = (
+                "医療情報保護方針に基づき、本番録音データは端末内に残さない設計となっています。\n"
+                "残存データを削除して終了しますか？\n"
+                "（※テスト環境の音声や外部ファイルは削除されません）"
+            )
 
         ctk.CTkLabel(
             top,
-            text=f"本番環境の内部録音が {len(prod_recordings)} 件残っています",
+            text=headline,
             font=app_font(size=14, weight="bold"),
             text_color=ui_theme.TEXT_SUCCESS,
         ).pack(padx=16, pady=(20, 8))
 
         ctk.CTkLabel(
             top,
-            text=(
-                "医療情報保護方針に基づき、本番録音データは端末内に残さない設計となっています。\n"
-                "残存データを削除して終了しますか？\n"
-                "（※テスト環境の音声や外部ファイルは削除されません）"
-            ),
+            text=body_text,
             font=app_font(size=13),
             justify="center",
         ).pack(padx=16, pady=4)
@@ -6741,71 +8016,40 @@ class MeSAPrototypeApp(ctk.CTk):
         btn_f.pack(pady=(20, 12))
 
         def on_cancel():
-            top.grab_release()
-            top.destroy()
+            try:
+                top.grab_release()
+            except Exception:
+                pass
+            try:
+                top.destroy()
+            except Exception:
+                pass
+            self._active_exit_cleanup_modal = None
             self._is_closing = False
             self._recording_discard_confirmed = False
 
         top.protocol("WM_DELETE_WINDOW", on_cancel)
 
         def on_delete_and_exit():
-            top.grab_release()
-            top.destroy()
-            purged = 0
-            failed = 0
-            failed_names = []
-            self._clear_playback_buffer()
-            for p in prod_recordings:
-                try:
-                    if os.path.exists(p):
-                        outcome = self._delete_recording_file(p)
-                        if outcome.file_deleted:
-                            purged += 1
-                        else:
-                            failed += 1
-                            failed_names.append(os.path.basename(p))
-                except Exception:
-                    failed += 1
-                    failed_names.append(os.path.basename(p))
+            try:
+                top.grab_release()
+            except Exception:
+                pass
+            try:
+                top.destroy()
+            except Exception:
+                pass
+            self._active_exit_cleanup_modal = None
+            self._execute_exit_audio_deletions(
+                sent_paths + list(prod_recordings),
+                has_prod_unsent=True,
+            )
 
-            if failed > 0:
-                self._is_closing = False
-                self.refresh_records_list()
-
-                files_list_str = "\n".join(f"・{fn}" for fn in failed_names)
-                warn_msg = (
-                    f"本番音声ファイル（{failed}件）の削除に失敗しました。\n"
-                    "ファイルが別プロセス（メディアプレイヤーやセキュリティスキャン等）で使用されている可能性があります。\n\n"
-                    "【重大な個人情報の残存リスク】\n"
-                    "端末内に患者音声が残存しています。必ず音声ファイルを使用しているプロセスを確認・終了した上で、手動で削除するか、終了時削除プロトコルで確実に削除してください。\n\n"
-                    f"［残存ファイル］\n{files_list_str}\n\n"
-                    "このまま終了しますか？（「戻る」を選ぶと他ソフトを閉じて削除を再試行できます）"
-                )
-                cancel_and_return = ctk_messagebox.ask_yes_no(
-                    "本番録音削除失敗（個人情報残存リスク）",
-                    warn_msg,
-                    parent=self,
-                    yes_text="戻る（他ソフトを閉じて再試行）",
-                    no_text="リスクを承諾して終了",
-                    icon_type="warning",
-                    btn_primary_color=ui_theme.BTN_PRIMARY_DARK_BG,
-                    btn_primary_hover=ui_theme.BTN_PRIMARY_DARK_HOVER,
-                    btn_primary_border=ui_theme.BTN_PRIMARY_BORDER,
-                    btn_primary_text=ui_theme.BTN_PRIMARY_TEXT,
-                )
-                if cancel_and_return:
-                    self.set_status(
-                        f"⚠️ 本番録音の削除に失敗しました ({failed}件残存) ｜ ロック中のプロセスを終了して再度アプリを終了してください",
-                        level="error",
-                    )
-                    return
-                else:
-                    self.logger.warning(
-                        f"[監査ログ] PROD音声削除失敗のまま終了承諾: 失敗={failed}件 (手動削除要)"
-                    )
-                    self._finalize_and_destroy(exit_purged=purged, exit_failed=failed)
-            else:
-                self._finalize_and_destroy(exit_purged=purged, exit_failed=failed)
+        top._headline_text = headline
+        top._body_text = body_text
+        top._on_cancel = on_cancel
+        top._on_delete_and_exit = on_delete_and_exit
+        self._active_exit_cleanup_modal = top
 
         ctk.CTkButton(
             btn_f,
@@ -6910,6 +8154,14 @@ class MeSAPrototypeApp(ctk.CTk):
         failed_count = exit_failed + len(rem)
         self.logger.info(f"終了時PROD音声パージ: 成功={exit_purged}件, 失敗={failed_count}件")
 
+        if hasattr(self, "session_soap_cache") and self.session_soap_cache is not None:
+            try:
+                self.session_soap_cache.clear()
+            except Exception:
+                pass
+        self._displayed_soap_filepath = None
+        self._external_soap_filepath = None
+        self._external_soap_timestamp_map = {}
         self._clear_playback_buffer()
         self.destroy()
 

@@ -18,6 +18,7 @@ from config_manager import ConfigManager, AppSettingsStatus
 from app_logger import setup_logger, get_safe_error_summary, PrivacySanitizingFilter
 from app_paths import get_app_icon_path
 from ime_helper import setup_ime_font
+from text_edit_helper import setup_text_editing
 import ui_theme
 
 DEFAULT_JP_FONT = "Yu Gothic UI"
@@ -113,7 +114,12 @@ class PromptSettingsDialog(ctk.CTkToplevel):
         )
         self.text_instructions.pack(fill="both", expand=True, pady=(0, 10))
         self.text_instructions.insert("1.0", self.initial_instructions)
+        try:
+            self.text_instructions._textbox.edit_reset()
+        except Exception:
+            pass
         setup_ime_font(self.text_instructions)
+        setup_text_editing(self.text_instructions, enable_undo=True)
 
         # 3. 診察時間自動挿入チェックボックス
         self.var_include_time = tk.BooleanVar(value=self.initial_include_time)

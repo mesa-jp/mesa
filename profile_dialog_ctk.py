@@ -58,6 +58,7 @@ from ai_client import (
 )
 from app_paths import get_keyring_service_name, get_app_icon_path
 from ime_helper import setup_ime_font
+from text_edit_helper import setup_text_editing
 import ui_theme
 from app_logger import PrivacySanitizingFilter, setup_logger
 from config_manager import (
@@ -1041,6 +1042,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_name.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
         self.edit_name.bind("<KeyRelease>", self._on_name_text_changed)
         setup_ime_font(self.edit_name)
+        setup_text_editing(self.edit_name, on_text_modified=lambda: self._on_name_text_changed(None))
         r += 1
 
         # 環境種別
@@ -1140,6 +1142,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_model.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         self.edit_model.bind("<KeyRelease>", self._on_model_text_changed)
         setup_ime_font(self.edit_model)
+        setup_text_editing(self.edit_model, on_text_modified=lambda: self._on_model_text_changed(None))
         r += 1
 
         # リージョン (Vertex AI のみ)
@@ -1172,6 +1175,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         )
         self.combo_region.grid(row=r, column=1, padx=(0, 12), pady=4, sticky="ew")
         setup_ime_font(self.combo_region)
+        setup_text_editing(self.combo_region)
         r += 1
 
         # 認証方式 (自動表示)
@@ -1269,6 +1273,7 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_project.grid(row=0, column=0, padx=(0, 6), sticky="ew")
         self.edit_project.bind("<KeyRelease>", self._on_project_text_changed)
         setup_ime_font(self.edit_project)
+        setup_text_editing(self.edit_project, on_text_modified=lambda: self._on_project_text_changed(None))
 
         self.btn_toggle_project = ctk.CTkButton(
             self.project_frame,
@@ -1311,6 +1316,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         self.edit_apikey.bind("<KeyRelease>", self._on_apikey_text_changed)
         setup_ime_font(self.edit_apikey)
+        setup_text_editing(
+            self.edit_apikey,
+            allow_copy=False,
+            on_text_modified=lambda: self._on_apikey_text_changed(None),
+        )
         r += 1
 
         # AmiVoice APIキー (AmiVoice + Amazon Bedrock のみ)
@@ -1337,6 +1347,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_stt_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         self.edit_stt_apikey.bind("<KeyRelease>", self._on_stt_apikey_text_changed)
         setup_ime_font(self.edit_stt_apikey)
+        setup_text_editing(
+            self.edit_stt_apikey,
+            allow_copy=False,
+            on_text_modified=lambda: self._on_stt_apikey_text_changed(None),
+        )
         self.lbl_stt_apikey_title.grid_remove()
         self.edit_stt_apikey.grid_remove()
         r += 1
@@ -1365,6 +1380,11 @@ class ProfileSettingsDialog(ctk.CTkToplevel):
         self.edit_llm_apikey.grid(row=r, column=1, padx=(0, 12), pady=6, sticky="ew")
         self.edit_llm_apikey.bind("<KeyRelease>", self._on_llm_apikey_text_changed)
         setup_ime_font(self.edit_llm_apikey)
+        setup_text_editing(
+            self.edit_llm_apikey,
+            allow_copy=False,
+            on_text_modified=lambda: self._on_llm_apikey_text_changed(None),
+        )
         self.lbl_llm_apikey_title.grid_remove()
         self.edit_llm_apikey.grid_remove()
         r += 1

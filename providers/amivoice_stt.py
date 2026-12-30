@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import re
 import time
 import urllib.parse
@@ -26,13 +27,27 @@ from typing import Any, Optional
 import httpx
 
 from app_logger import PrivacySanitizingFilter
-from providers.base import ProgressCallback, ProviderApiError, SttProvider, SttResult
+from providers.base import (
+    ProgressCallback,
+    ProviderApiError,
+    SttProvider,
+    SttResult,
+    UtteranceSegment,
+)
 
 AMIVOICE_NOLOG_URL = "https://acp-api.amivoice.com/v1/nolog/recognize"
 AMIVOICE_ALLOWED_URL_PREFIX = "https://acp-api.amivoice.com/v1/nolog/"
 DEFAULT_AMIVOICE_ENGINE = "-a-medical"
 DEFAULT_AMIVOICE_TIMEOUT_SEC = 300.0
 DEFAULT_MAX_PROFILE_WORDS_ENCODED_BYTES = 16 * 1024  # 16 KiB 安全上限
+
+# 発話セグメント適応分割のしきい値（Step 2B: 話者分離 ON/OFF 両対応）
+SEGMENT_SILENCE_GAP_MS = 1200       # 無音ポーズ >= 1.2秒で新セグメント
+SEGMENT_SOFT_MAX_DURATION_MS = 15000  # 15秒以上かつ句点到達で分割
+SEGMENT_HARD_MAX_DURATION_MS = 20000  # 句点なし長発話は 20秒で強制細分化
+SEGMENT_SOFT_MAX_CHARS = 80         # 80文字以上かつ句点到達で分割
+SEGMENT_HARD_MAX_CHARS = 120        # 句点なし長発話は 120文字で強制細分化
+_SENTENCE_END_CHARS = ("。", "！", "？", "!", "?")
 
 _RE_ENGINE_NAME = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 _RE_SANITIZE_WORD = re.compile(r"[\r\n\t|]+")
@@ -163,8 +178,46 @@ def build_amivoice_multipart_body(
     return body, f"multipart/form-data; boundary={boundary}"
 
 
-def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: bool = True) -> SttResult:
-    """AmiVoice 応答 JSON から話者分離付きテキスト（または通常テキスト）を抽出する。"""
+def _parse_nonneg_ms(value: Any) -> Optional[int]:
+    """AmiVoice 応答の starttime / endtime (ms) を非負整数へ安全に正規化する。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if not math.isfinite(value) or value < 0:
+            return None
+        return int(round(value))
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        try:
+            fval = float(s)
+        except ValueError:
+            return None
+        if not math.isfinite(fval) or fval < 0:
+            return None
+        return int(round(fval))
+    return None
+
+
+def format_amivoice_transcript(
+    data: dict[str, Any],
+    *,
+    diarization_enabled: bool = True,
+    silence_gap_ms: int = SEGMENT_SILENCE_GAP_MS,
+    soft_max_duration_ms: int = SEGMENT_SOFT_MAX_DURATION_MS,
+    hard_max_duration_ms: int = SEGMENT_HARD_MAX_DURATION_MS,
+    soft_max_chars: int = SEGMENT_SOFT_MAX_CHARS,
+    hard_max_chars: int = SEGMENT_HARD_MAX_CHARS,
+) -> SttResult:
+    """AmiVoice 応答 JSON から話者分離付きテキストとタイムスタンプ付き発話セグメントを抽出する。
+
+    - `SttResult.text`: 従来互換（話者分離 ON かつラベルありなら `[speaker0] ...`、それ以外は `raw_text`）。
+    - `SttResult.segments`: 話者切替・無音ギャップ・長発話細分化に基づく `UtteranceSegment` 列
+      （話者分離 OFF 時もトークン時刻があれば自動分割してタイムスタンプ紐づけに利用できる）。
+    """
     raw_text = str(data.get("text") or "").strip()
 
     turns: list[tuple[str, list[str]]] = []
@@ -173,37 +226,169 @@ def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: boo
     speakers_order: list[str] = []
     speakers_seen: set[str] = set()
 
-    def _consume(tokens: list[Any]) -> None:
+    # 適応的発話セグメント構築用バッファ
+    segments_out: list[UtteranceSegment] = []
+    cur_words: list[str] = []
+    cur_char_len = 0
+    cur_speaker = ""
+    cur_start_ms: Optional[int] = None
+    cur_end_ms: Optional[int] = None
+    last_known_ms: Optional[int] = None
+
+    def _flush_segment() -> None:
+        nonlocal cur_words, cur_char_len, cur_speaker, cur_start_ms, cur_end_ms
+        seg_text = "".join(cur_words).strip()
+        if seg_text:
+            seg_start = cur_start_ms if cur_start_ms is not None else last_known_ms
+            seg_end = cur_end_ms if cur_end_ms is not None else seg_start
+            segments_out.append(
+                UtteranceSegment(
+                    index=len(segments_out) + 1,
+                    text=seg_text,
+                    start_ms=seg_start,
+                    end_ms=seg_end,
+                    speaker=cur_speaker if diarization_enabled else "",
+                )
+            )
+        cur_words = []
+        cur_char_len = 0
+        cur_speaker = ""
+        cur_start_ms = None
+        cur_end_ms = None
+
+    def _consume(
+        tokens: list[Any],
+        *,
+        fallback_start_ms: Optional[int] = None,
+        fallback_end_ms: Optional[int] = None,
+    ) -> None:
         nonlocal token_count, labeled_count
+        nonlocal cur_char_len, cur_speaker, cur_start_ms, cur_end_ms, last_known_ms
         for tok in tokens:
             if not isinstance(tok, dict):
                 continue
             token_count += 1
             word = str(tok.get("written") or tok.get("text") or "")
             label = str(tok.get("label") or "").strip()
+            tok_start = _parse_nonneg_ms(tok.get("starttime"))
+            tok_end = _parse_nonneg_ms(tok.get("endtime"))
+            if tok_start is None and fallback_start_ms is not None and not cur_words:
+                tok_start = fallback_start_ms
+            if tok_end is None:
+                tok_end = tok_start if tok_start is not None else fallback_end_ms
+
             if label:
                 labeled_count += 1
                 if label not in speakers_seen:
                     speakers_seen.add(label)
                     speakers_order.append(label)
             if not word:
+                if tok_end is not None:
+                    last_known_ms = tok_end
                 continue
+
+            # 1) 従来の話者ターン結合（SttResult.text 後方互換用）
             eff_label = label or (turns[-1][0] if turns else "speaker?")
             if turns and turns[-1][0] == eff_label:
                 turns[-1][1].append(word)
             else:
                 turns.append((eff_label, [word]))
 
+            # 2) 適応的発話セグメント分割（Step 2B: タイムスタンプ粒度最適化）
+            seg_label = (label or cur_speaker) if diarization_enabled else ""
+            should_split_before = False
+            if cur_words:
+                # 条件A: 話者切り替わり（話者分離 ON 時）
+                if diarization_enabled and label and cur_speaker and label != cur_speaker:
+                    should_split_before = True
+                # 条件B: 無音ギャップ
+                elif (
+                    cur_end_ms is not None
+                    and tok_start is not None
+                    and (tok_start - cur_end_ms) >= silence_gap_ms
+                ):
+                    should_split_before = True
+                # 条件C: 句点なし長発話のハード上限分割
+                elif cur_char_len >= hard_max_chars:
+                    should_split_before = True
+                elif (
+                    cur_start_ms is not None
+                    and tok_start is not None
+                    and (tok_start - cur_start_ms) >= hard_max_duration_ms
+                ):
+                    should_split_before = True
+
+            if should_split_before:
+                _flush_segment()
+                seg_label = label if diarization_enabled else ""
+
+            if not cur_words:
+                cur_speaker = seg_label
+                cur_start_ms = tok_start if tok_start is not None else last_known_ms
+            elif diarization_enabled and not cur_speaker and label:
+                cur_speaker = label
+
+            cur_words.append(word)
+            cur_char_len += len(word)
+            if tok_end is not None:
+                cur_end_ms = tok_end
+                last_known_ms = tok_end
+            elif tok_start is not None:
+                cur_end_ms = tok_start
+                last_known_ms = tok_start
+
+            # 条件D: 句点・感嘆符等の文末でソフト上限到達時に区切る
+            if word.endswith(_SENTENCE_END_CHARS):
+                dur_ms = (
+                    (cur_end_ms - cur_start_ms)
+                    if (cur_start_ms is not None and cur_end_ms is not None)
+                    else 0
+                )
+                if cur_char_len >= soft_max_chars or dur_ms >= soft_max_duration_ms:
+                    _flush_segment()
+
     if isinstance(data.get("results"), list):
         for res in data["results"]:
-            if isinstance(res, dict) and isinstance(res.get("tokens"), list):
-                _consume(res["tokens"])
+            if isinstance(res, dict):
+                res_start = _parse_nonneg_ms(res.get("starttime"))
+                res_end = _parse_nonneg_ms(res.get("endtime"))
+                if isinstance(res.get("tokens"), list) and res["tokens"]:
+                    _consume(res["tokens"], fallback_start_ms=res_start, fallback_end_ms=res_end)
+                else:
+                    res_text = str(res.get("text") or "").strip()
+                    if res_text:
+                        _flush_segment()
+                        segments_out.append(
+                            UtteranceSegment(
+                                index=len(segments_out) + 1,
+                                text=res_text,
+                                start_ms=res_start,
+                                end_ms=res_end if res_end is not None else res_start,
+                                speaker="",
+                            )
+                        )
     elif isinstance(data.get("segments"), list):
         for seg in data["segments"]:
             if isinstance(seg, dict) and isinstance(seg.get("results"), list):
                 for res in seg["results"]:
                     if isinstance(res, dict) and isinstance(res.get("tokens"), list):
-                        _consume(res["tokens"])
+                        res_start = _parse_nonneg_ms(res.get("starttime"))
+                        res_end = _parse_nonneg_ms(res.get("endtime"))
+                        _consume(res["tokens"], fallback_start_ms=res_start, fallback_end_ms=res_end)
+
+    _flush_segment()
+
+    # tokens も results[].text も無く raw_text のみある応答へのフォールバック
+    if not segments_out and raw_text:
+        segments_out.append(
+            UtteranceSegment(
+                index=1,
+                text=raw_text,
+                start_ms=_parse_nonneg_ms(data.get("starttime")),
+                end_ms=_parse_nonneg_ms(data.get("endtime")),
+                speaker="",
+            )
+        )
 
     if diarization_enabled and labeled_count > 0 and turns:
         lines = [
@@ -222,6 +407,7 @@ def format_amivoice_transcript(data: dict[str, Any], *, diarization_enabled: boo
         labeled_token_count=labeled_count,
         total_token_count=token_count,
         provider="amivoice",
+        segments=tuple(segments_out),
     )
 
 
@@ -645,6 +831,7 @@ class AmiVoiceSttProvider(SttProvider):
             engine=self.engine,
             provider="amivoice",
             elapsed_sec=elapsed,
+            segments=parsed.segments,
         )
 
     def test_connection(self) -> dict[str, Any]:

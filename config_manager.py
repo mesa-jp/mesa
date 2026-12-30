@@ -42,8 +42,8 @@ DEFAULT_PRODUCTION_MODEL = "gemini-3.8-flash"
 # ==============================================================================
 # 利用規約バージョン定義（OB-DOC-01 / OB-UI-02）
 # ==============================================================================
-CURRENT_TERMS_VERSION = "open-beta-v17"
-CURRENT_TERMS_DISPLAY_NAME = "第17版（Open Beta）"
+CURRENT_TERMS_VERSION = "open-beta-v18"
+CURRENT_TERMS_DISPLAY_NAME = "第18版（Open Beta）"
 
 
 def get_default_model_for_env(environment: str) -> str:
@@ -399,6 +399,8 @@ class ConfigManager:
 
     VALID_MINIGUI_LAYOUTS = ("vertical", "horizontal")
     VALID_APPEARANCE_MODES = ("system", "light", "dark")
+    VALID_AUDIO_RETENTION_MODES = ("keep_until_confirm_or_exit", "delete_on_soap_receipt")
+    DEFAULT_AUDIO_RETENTION_MODE = "keep_until_confirm_or_exit"
 
     def _get_default_app_settings(self) -> dict:
         return {
@@ -412,6 +414,7 @@ class ConfigManager:
             "minigui_layout": "vertical",
             "minigui_pos": None,
             "appearance_mode": "system",
+            "audio_retention_mode": self.DEFAULT_AUDIO_RETENTION_MODE,
         }
 
     @classmethod
@@ -445,6 +448,11 @@ class ConfigManager:
             data["appearance_mode"] = appearance.strip().lower()
         else:
             data["appearance_mode"] = "system"
+        retention = data.get("audio_retention_mode")
+        if isinstance(retention, str) and retention.strip().lower() in cls.VALID_AUDIO_RETENTION_MODES:
+            data["audio_retention_mode"] = retention.strip().lower()
+        else:
+            data["audio_retention_mode"] = cls.DEFAULT_AUDIO_RETENTION_MODE
 
     def _quarantine_corrupt_app_settings(self, raw_bytes: bytes) -> str | None:
         """
@@ -657,6 +665,12 @@ class ConfigManager:
             if isinstance(raw_appearance, str) and raw_appearance.strip().lower() in self.VALID_APPEARANCE_MODES
             else "system"
         )
+        raw_retention = current.get("audio_retention_mode")
+        audio_retention_mode = (
+            raw_retention.strip().lower()
+            if isinstance(raw_retention, str) and raw_retention.strip().lower() in self.VALID_AUDIO_RETENTION_MODES
+            else self.DEFAULT_AUDIO_RETENTION_MODE
+        )
         return {
             "hotkey_record_enabled": bool(current.get("hotkey_record_enabled", True)),
             "hotkey_minigui_enabled": bool(current.get("hotkey_minigui_enabled", True)),
@@ -668,6 +682,7 @@ class ConfigManager:
             ),
             "minigui_pos": self._normalize_minigui_pos(current.get("minigui_pos")),
             "appearance_mode": appearance_mode,
+            "audio_retention_mode": audio_retention_mode,
         }
 
     def save_ui_preferences(
@@ -680,8 +695,9 @@ class ConfigManager:
         minigui_pos: Optional[dict] = None,
         update_minigui_pos: bool = False,
         appearance_mode: Optional[str] = None,
+        audio_retention_mode: Optional[str] = None,
     ) -> dict:
-        """指定された UI/外観設定項目のみを既存 app_settings へ安全にマージ保存する。"""
+        """指定された UI/外観/音声保持設定項目のみを既存 app_settings へ安全にマージ保存する。"""
         current = self.load_app_settings()
         if hotkey_record_enabled is not None:
             current["hotkey_record_enabled"] = bool(hotkey_record_enabled)
@@ -700,6 +716,11 @@ class ConfigManager:
             if norm_mode not in self.VALID_APPEARANCE_MODES:
                 raise ValueError(f"Unsupported appearance_mode: {appearance_mode}")
             current["appearance_mode"] = norm_mode
+        if audio_retention_mode is not None:
+            norm_ret = audio_retention_mode.strip().lower() if isinstance(audio_retention_mode, str) else ""
+            if norm_ret not in self.VALID_AUDIO_RETENTION_MODES:
+                raise ValueError(f"Unsupported audio_retention_mode: {audio_retention_mode}")
+            current["audio_retention_mode"] = norm_ret
         self.save_app_settings(current)
         return self.get_ui_preferences()
 

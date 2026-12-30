@@ -44,6 +44,7 @@ class TestOBUI02TermsConsent(unittest.TestCase):
         text, resolved = load_full_terms_text()
         self.assertIsNotNone(resolved)
         self.assertTrue(os.path.isfile(resolved))
+        self.assertEqual(CURRENT_TERMS_VERSION, "open-beta-v18")
         self.assertIn(CURRENT_TERMS_VERSION, text)
         self.assertNotIn("DRAFT", text)
         self.assertIn("第4条（安全利用 6 条件および医師の確認責任）", text)
@@ -83,8 +84,8 @@ class TestOBUI02TermsConsent(unittest.TestCase):
         self.assertEqual(raw["input_device"], "Test Mic")
         self.assertEqual(set(raw["terms_consent"].keys()), {"accepted", "version", "accepted_at"})
 
-        # 旧版数 -> version_mismatch
-        raw["terms_consent"]["version"] = "open-beta-v14"
+        # 旧版数 (open-beta-v17 含む) -> version_mismatch で再同意を要求すること
+        raw["terms_consent"]["version"] = "open-beta-v17"
         cfg2.save_app_settings(raw)
         ok3, reason3, _ = cfg2.get_terms_consent_state()
         self.assertFalse(ok3)

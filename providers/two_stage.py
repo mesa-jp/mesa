@@ -20,6 +20,12 @@ from providers.base import (
     SoapProvider,
     SttProvider,
 )
+from providers.timestamp_mapper import (
+    build_timestamp_prompt_instruction,
+    format_numbered_transcript,
+    has_usable_timestamps,
+    map_utterance_refs_to_timestamps,
+)
 
 
 def _format_provider_label(info: dict[str, Any], default_label: str) -> str:
@@ -251,9 +257,29 @@ class TwoStageSoapProvider(SoapProvider):
         adapted_system = adapt_system_instruction_for_transcript(request.system_instruction)
         adapted_user_prompt = adapt_user_prompt_for_transcript(request.user_prompt)
 
+        # 音声一時保持時（モード A またはテスト環境保持送信）かつ有効な時刻付きセグメントがある場合のみ
+        # 発話番号 `[#n]` を渡してタイムスタンプ紐づけを有効化する（即時削除モード・既存互換を維持）
+        timestamps_requested = bool(
+            getattr(request, "enable_timestamps", False)
+            or (isinstance(request.extra, dict) and request.extra.get("enable_timestamps", False))
+        )
+        timestamps_active = timestamps_requested and has_usable_timestamps(stt_result.segments)
+        llm_input_transcript = transcript_text
+        if timestamps_active:
+            numbered = format_numbered_transcript(
+                stt_result.segments,
+                include_speakers=(stt_result.labeled_token_count > 0),
+            )
+            if numbered:
+                llm_input_transcript = numbered
+                ts_rule = build_timestamp_prompt_instruction()
+                adapted_system = f"{adapted_system.rstrip()}\n\n{ts_rule}"
+            else:
+                timestamps_active = False
+
         try:
             llm_result = self.llm_provider.generate_soap(
-                transcript_text,
+                llm_input_transcript,
                 system_instruction=adapted_system,
                 user_prompt=adapted_user_prompt,
                 dictionary_data=request.dictionary_data,
@@ -317,6 +343,16 @@ class TwoStageSoapProvider(SoapProvider):
                 "source_retained": source_retained,
             }
 
+        timestamp_map: dict[str, float] = {}
+        mapped_line_count = 0
+        dropped_invalid_refs = 0
+        if timestamps_active:
+            mapping = map_utterance_refs_to_timestamps(response_text, stt_result.segments)
+            response_text = mapping.display_text
+            timestamp_map = mapping.timestamp_map
+            mapped_line_count = mapping.mapped_line_count
+            dropped_invalid_refs = mapping.dropped_invalid_refs
+
         _notify("completed", "AI応答受領・完了処理中...")
 
         return {
@@ -335,4 +371,9 @@ class TwoStageSoapProvider(SoapProvider):
             "input_tokens": llm_result.input_tokens,
             "output_tokens": llm_result.output_tokens,
             "stt_speakers": list(stt_result.speakers),
+            "timestamp_map": timestamp_map,
+            "has_timestamps": bool(timestamp_map),
+            "timestamp_mapped_lines": mapped_line_count,
+            "timestamp_dropped_refs": dropped_invalid_refs,
+            "stt_segment_count": len(stt_result.segments),
         }
