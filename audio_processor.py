@@ -422,6 +422,7 @@ class AudioProcessor:
         catalog_data: dict | None = None,
         catalog_status: str | None = None,
         dictionary_data: dict | None = None,
+        enable_timestamps: bool = False,
     ) -> dict:
         """
         音声を完全オンメモリで Ogg Opus に変換し、サイズ検証の上で各プロバイダー経由で送信する。
@@ -734,6 +735,7 @@ class AudioProcessor:
                     catalog_data=catalog_data,
                     catalog_status=catalog_status,
                     progress_callback=_notify_progress,
+                    enable_timestamps=bool(enable_timestamps),
                 )
                 return self.ai_client.generate_soap_from_audio(request)
 
